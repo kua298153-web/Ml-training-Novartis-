@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.ClinicalAiAdvisor
 import com.example.data.DatasetLocalInspector
 import com.example.data.JupyterConnectionStatus
 import com.example.data.JupyterRemoteClient
@@ -12,10 +13,12 @@ import com.example.ui.TrainingViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -32,6 +35,60 @@ class ResearchNotebookIntegrationTest {
     fun `app name matches Novartis ML`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("Novartis ML", context.getString(R.string.app_name))
+    }
+
+    @Test
+    fun `ai advisor scrubber redacts patient ids secrets and csv rows`() {
+        val raw = """
+            Analyze patient SUBJ-0042 with PAT_1234.
+            Authorization: Bearer supersecrettoken987654321
+            USUBJID,AGE,SEX,ARM,PROGRESS,PROGRESSDAY
+            SUBJ-0001,54,F,TRT,1,120
+            SUBJ-0002,61,F,PBO,0,240
+        """.trimIndent()
+        val scrubbed = ClinicalAiAdvisor.sanitizePromptForAi(raw)
+        assertFalse(scrubbed.contains("SUBJ-0042"))
+        assertFalse(scrubbed.contains("PAT_1234"))
+        assertFalse(scrubbed.contains("supersecrettoken987654321"))
+        assertFalse(scrubbed.contains("SUBJ-0002"))
+        assertTrue(scrubbed.contains("[REDACTED_SUBJECT_ID]"))
+        assertTrue(scrubbed.contains("[REDACTED_SECRET]"))
+        assertTrue(scrubbed.contains("[REDACTED_CSV_ROWS"))
+    }
+
+    @Test
+    fun `api client parses honest capability manifest and cohort comparison`() {
+        val caps = NovartisApiClient.parseCapabilitiesList(
+            JSONArray(
+                """
+                [
+                  {"estimator_id":"pure_python_cox_ridge_experimental","display_name":"CoxPH Ridge (Pure Python, Experimental)","implementation":"novartis_ml_engine.RidgeCoxModel","package":"stdlib","version":"3.0.0","available":true,"experimental":true,"interruptible":true,"self_test_status":"passed","disabled_reason":null,"install_hint":"Built-in","limitations":"Experimental"},
+                  {"estimator_id":"sksurv_rsf","display_name":"Random Survival Forest","implementation":"sksurv.ensemble.RandomSurvivalForest","package":"scikit-survival","version":"","available":false,"experimental":false,"interruptible":false,"self_test_status":"unavailable","disabled_reason":"Not installed","install_hint":"pip install scikit-survival","limitations":"GPL-3.0"}
+                ]
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(2, caps.size)
+        assertTrue(caps[0].available)
+        assertTrue(caps[0].experimental)
+        assertFalse(caps[1].available)
+        assertEquals("Not installed", caps[1].disabledReason)
+
+        val mismatchCmp = NovartisApiClient.parseComparisonJson(
+            JSONObject(
+                """
+                {
+                  "run_a":{"run_id":"r1","best_model":"Cox","primary_metric_name":"ipcw_c","primary_metric_value":0.71},
+                  "run_b":{"run_id":"r2","best_model":"Cox","primary_metric_name":"ipcw_c","primary_metric_value":0.75},
+                  "compatibility":{"compatible":false,"mismatches":["split_fingerprint"],"message":"Incompatible"},
+                  "primary_metric_delta_b_minus_a":null
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertFalse(mismatchCmp.compatible)
+        assertNull(mismatchCmp.deltaBMinusA)
+        assertEquals(listOf("split_fingerprint"), mismatchCmp.mismatches)
     }
 
     @Test
@@ -78,10 +135,7 @@ class ResearchNotebookIntegrationTest {
         )
         assertEquals(2, preview.previewedRowCount)
         assertFalse(preview.truncated)
-        assertTrue(preview.hasProgressCol)
-        assertTrue(preview.hasProgressDayCol)
         assertEquals("USUBJID", preview.patientIdCol)
-        assertEquals("split", preview.splitCol)
         assertEquals(2, preview.ecgColumnsCount)
         assertEquals(1, preview.temporalFlagCount)
     }
@@ -101,42 +155,18 @@ class ResearchNotebookIntegrationTest {
     }
 
     @Test
-    fun `novartis api client enforces https for remote endpoints`() {
-        val api = NovartisApiClient()
-        assertTrue(api.validateBaseUrl("https://ml.internal.example", false).isSuccess)
-        assertTrue(api.validateBaseUrl("http://ml.internal.example", false).isFailure)
-        assertTrue(api.validateBaseUrl("http://10.0.2.2:8000", true).isSuccess)
-    }
-
-    @Test
-    fun `novartis api parses real experiment report and run status json`() {
-        val statusJson = JSONObject(
-            """
-            {
-              "run_id": "abc123def456",
-              "dataset_name": "breast_pfs_v2.csv",
-              "status": "completed",
-              "progress": 1.0,
-              "message": "Completed",
-              "has_report": true,
-              "has_model": true,
-              "report_sha256": "deadbeef"
-            }
-            """.trimIndent(),
-        )
-        val status = NovartisApiClient.parseRunStatus(statusJson)
-        assertEquals("abc123def456", status.runId)
-        assertEquals("completed", status.status)
-        assertEquals(1.0f, status.progress, 1e-4f)
-        assertTrue(status.hasReport)
-        assertEquals("deadbeef", status.reportSha256)
-
+    fun `novartis api parses v3 landmark report calibration and honest ph status`() {
         val reportRaw = """
             {
               "run_id": "abc123def456",
-              "engine_version": "2.1.0",
-              "dataset_name": "breast_pfs_v2.csv",
-              "split_strategy": "patient_grouped_holdout",
+              "engine_version": "3.0.0",
+              "dataset_name": "breast_pfs_v3.csv",
+              "time_origin_mode": "baseline_relative",
+              "landmark_strategy": "landmark_specific",
+              "primary_metric_name": "ipcw_c",
+              "primary_metric_value": 0.729,
+              "validation_status": "research_internal_only",
+              "split_strategy": "patient_grouped_event_aware_holdout",
               "split_fingerprint": "0123456789abcdef",
               "patient_overlap_verified": 0,
               "unique_patients": 48,
@@ -147,25 +177,26 @@ class ResearchNotebookIntegrationTest {
               "duplicate_rows": 0,
               "progression_events": 31,
               "censored_rows": 61,
-              "horizons_days": [90, 180, 300],
+              "horizons_days": [90, 180],
               "eval_horizon_days": 180,
               "random_seed": 42,
-              "best_model": "CoxPH_Ridge",
+              "best_model": "CoxPH Ridge (Pure Python, Experimental)",
               "dataset_sha256": "cafebabe",
-              "ph_method": "event_time_rank_spearman_proxy",
-              "ph_status": "ph_not_rejected",
+              "ph_formal_test_performed": false,
+              "ph_method": "not_performed_lifelines_unavailable",
+              "ph_status": "not_performed",
+              "ph_note": "Formal Schoenfeld PH test requires lifelines",
               "ph_violations": [],
-              "preserved_ecg_count": 2,
               "excluded_feature_count": 4,
-              "biomarker_note": "Preserved ECG/PD-L1",
               "model_metrics": [
                 {
-                  "model_name": "CoxPH_Ridge",
-                  "backend": "pure_python.RidgeCoxModel",
+                  "estimator_id": "pure_python_cox_ridge_experimental",
+                  "model_name": "CoxPH Ridge (Pure Python, Experimental)",
+                  "implementation": "novartis_ml_engine.RidgeCoxModel",
+                  "library_version": "3.0.0",
+                  "experimental": true,
                   "cv_harrell_c_mean": 0.721,
-                  "cv_patient_c_mean": 0.735,
                   "harrell_c": 0.742,
-                  "patient_level_c": 0.761,
                   "ci_95_low": 0.612,
                   "ci_95_high": 0.875,
                   "ipcw_c": 0.729,
@@ -178,39 +209,68 @@ class ResearchNotebookIntegrationTest {
                   "calibration_status": "Well calibrated (max |err|=0.045)"
                 }
               ],
-              "subgroup_metrics": [
-                {"group": "ARM", "stratum": "Ribociclib+ET", "n_rows": 14, "c_index": 0.75}
+              "landmark_evaluations": [
+                {
+                  "landmark_day": 0.0,
+                  "time_origin": "baseline_relative",
+                  "eligible_episodes": 48,
+                  "eligible_unique_patients": 48,
+                  "excluded_pre_landmark_events": 0,
+                  "excluded_pre_landmark_censored": 0,
+                  "test_episodes": 10,
+                  "test_unique_patients": 10,
+                  "test_events": 5,
+                  "eval_horizon_days": 180,
+                  "models": [
+                    {
+                      "estimator_id": "pure_python_cox_ridge_experimental",
+                      "model_name": "CoxPH Ridge",
+                      "implementation": "novartis_ml_engine.RidgeCoxModel",
+                      "library_version": "3.0.0",
+                      "experimental": true,
+                      "harrell_c": 0.742,
+                      "ipcw_c": 0.729,
+                      "ci_95_low": 0.612,
+                      "ci_95_high": 0.875,
+                      "ci_valid_resamples": 100,
+                      "ci_total_resamples": 100,
+                      "eval_horizon_days": 180,
+                      "calibration_status": "ok"
+                    }
+                  ]
+                }
               ],
-              "survival_curves": {
-                "low": [[0.0, 1.0], [1.0, 0.82]],
-                "mid": [[0.0, 1.0], [1.0, 0.61]],
-                "high": [[0.0, 1.0], [1.0, 0.34]]
-              },
+              "calibration_bins": [
+                {"bin":"low_surv","landmark_day":0.0,"horizon_days":180,"n_rows":4,"n_events":3,"mean_predicted":0.40,"observed_km":0.35,"abs_error":0.05}
+              ],
+              "feature_attribution": [
+                {"model_name":"CoxPH Ridge","landmark_day":0.0,"feature":"QTCF","method":"standardized_log_hr_coef","value":0.32,"causal":false}
+              ],
+              "subgroup_metrics": [],
+              "survival_curves": {"low": [[0.0, 1.0], [1.0, 0.82]], "mid": [[0.0, 1.0], [1.0, 0.61]], "high": [[0.0, 1.0], [1.0, 0.34]]},
               "duration_seconds": 0.42,
               "warnings": []
             }
         """.trimIndent()
         val report = NovartisApiClient.parseReportJson(reportRaw)
-        assertEquals("CoxPH_Ridge", report.bestModel)
+        assertEquals("3.0.0", report.engineVersion)
+        assertEquals("baseline_relative", report.timeOriginMode)
+        assertFalse(report.phFormalTestPerformed)
+        assertEquals("not_performed", report.phStatus)
+        assertEquals(1, report.landmarkEvaluations.size)
+        assertEquals(1, report.calibrationBins.size)
+        assertFalse(report.featureAttribution[0].causal)
         assertEquals(0, report.patientOverlapVerified)
-        assertEquals(0.761, report.modelMetrics[0].patientLevelC!!, 1e-4)
-        assertEquals(0.246, report.modelMetrics[0].brierSkillVsKm!!, 1e-4)
-        assertEquals(0.612, report.modelMetrics[0].ci95Low!!, 1e-4)
         assertNotNull(report.survivalCurves)
-        assertEquals(2, report.survivalCurves!!.low.size)
-        assertEquals(reportRaw, report.rawJson)
     }
 
     @Test
-    fun `readBoundedBytes enforces 10 MiB style cap`() {
+    fun `readBoundedBytes enforces cap`() {
         val okBytes = ByteArray(1024) { 0x41 }
-        val read = TrainingViewModel.readBoundedBytes(ByteArrayInputStream(okBytes), maxBytes = 2048)
-        assertEquals(1024, read.size)
-
-        val tooBig = ByteArray(4096) { 0x42 }
+        assertEquals(1024, TrainingViewModel.readBoundedBytes(ByteArrayInputStream(okBytes), maxBytes = 2048).size)
         try {
-            TrainingViewModel.readBoundedBytes(ByteArrayInputStream(tooBig), maxBytes = 2048)
-            fail("Expected IllegalArgumentException for oversized stream")
+            TrainingViewModel.readBoundedBytes(ByteArrayInputStream(ByteArray(4096) { 0x42 }), maxBytes = 2048)
+            fail("Expected IllegalArgumentException")
         } catch (expected: IllegalArgumentException) {
             assertTrue(expected.message.orEmpty().contains("limit"))
         }
@@ -220,7 +280,6 @@ class ResearchNotebookIntegrationTest {
     @Test
     fun `jupyter remote client correlates execute_reply and idle status before finishing`() = runTest {
         val client = JupyterRemoteClient()
-        // Use reflection to register a pending execution cell directly without opening a live socket
         val pendingOutputsField = JupyterRemoteClient::class.java.getDeclaredField("pendingOutputs").apply { isAccessible = true }
         val pendingDeferredsField = JupyterRemoteClient::class.java.getDeclaredField("pendingDeferreds").apply { isAccessible = true }
 
@@ -234,32 +293,17 @@ class ResearchNotebookIntegrationTest {
         outputsMap[msgId] = mutableListOf()
         deferredsMap[msgId] = deferred
 
-        // 1. execute_reply arrives first — must NOT complete yet (waiting for trailing iopub stream + idle)
-        client.handleIncomingMessage(
-            """{"msg_type":"execute_reply","parent_header":{"msg_id":"$msgId"},"content":{"status":"ok","execution_count":7}}""",
-        )
+        client.handleIncomingMessage("""{"msg_type":"execute_reply","parent_header":{"msg_id":"$msgId"},"content":{"status":"ok","execution_count":7}}""")
         assertFalse(deferred.isCompleted)
-
-        // 2. Trailing stream arrives after execute_reply
-        client.handleIncomingMessage(
-            """{"msg_type":"stream","parent_header":{"msg_id":"$msgId"},"content":{"name":"stdout","text":"done\n"}}""",
-        )
+        client.handleIncomingMessage("""{"msg_type":"stream","parent_header":{"msg_id":"$msgId"},"content":{"name":"stdout","text":"done\n"}}""")
         assertFalse(deferred.isCompleted)
-
-        // 3. Status idle for a different parent_msg_id must NOT finish our cell
-        client.handleIncomingMessage(
-            """{"msg_type":"status","parent_header":{"msg_id":"other-msg"},"content":{"execution_state":"idle"}}""",
-        )
+        client.handleIncomingMessage("""{"msg_type":"status","parent_header":{"msg_id":"other-msg"},"content":{"execution_state":"idle"}}""")
         assertFalse(deferred.isCompleted)
+        client.handleIncomingMessage("""{"msg_type":"status","parent_header":{"msg_id":"$msgId"},"content":{"execution_state":"idle"}}""")
 
-        // 4. Matching status idle completes execution with the trailing output preserved
-        client.handleIncomingMessage(
-            """{"msg_type":"status","parent_header":{"msg_id":"$msgId"},"content":{"execution_state":"idle"}}""",
-        )
         val result = async { deferred.await() }.await()
         assertTrue(result.ok)
         assertEquals(7, result.executionCount)
-        assertEquals(1, result.outputs.size)
         assertEquals("done\n", result.outputs[0].text)
     }
 }

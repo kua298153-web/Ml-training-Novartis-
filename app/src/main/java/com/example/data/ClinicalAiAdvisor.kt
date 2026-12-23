@@ -46,7 +46,8 @@ class ClinicalAiAdvisor {
     }
 
     fun streamAudit(prompt: String): Flow<String> = flow {
-        val responseStream = model.generateContentStream(prompt)
+        val safePrompt = sanitizePromptForAi(prompt)
+        val responseStream = model.generateContentStream(safePrompt)
         responseStream.collect { chunk ->
             val delta = chunk.text
             if (!delta.isNullOrEmpty()) {
@@ -57,5 +58,42 @@ class ClinicalAiAdvisor {
 
     companion object {
         const val MODEL_ID = "gemini-4-carbon"
+
+        private val BEARER_OR_KEY_RX = Regex("(?i)(bearer|api[_-]?key|token|secret)\\s*[:=]?\\s*[A-Za-z0-9._~+/=-]{12,}")
+        private val GOOGLE_KEY_RX = Regex("AIza[0-9A-Za-z\\-_]{20,}")
+        private val SUBJECT_ID_RX = Regex("(?i)\\b(USUBJID|SUBJID|PATID|SUBJ|PAT|PATIENT)[-_]?[0-9]{2,}[A-Za-z0-9_-]*\\b")
+        private val CSV_ROW_BLOCK_RX = Regex("(?m)^(?:[^,\\n]*,){5,}[^,\\n]*$")
+
+        /**
+         * De-identifies researcher text client-side before sending to Gemini:
+         * - Redacts bearer tokens, API keys, and credential assignments
+         * - Redacts raw patient/subject identifier tokens (e.g. SUBJ-001, PAT_1234)
+         * - Redacts pasted multi-column CSV row dumps to prevent accidental PHI egress
+         */
+        fun sanitizePromptForAi(raw: String): String {
+            var cleaned = raw
+            cleaned = BEARER_OR_KEY_RX.replace(cleaned) { m -> "${m.groupValues[1]} [REDACTED_SECRET]" }
+            cleaned = GOOGLE_KEY_RX.replace(cleaned, "[REDACTED_KEY]")
+            cleaned = SUBJECT_ID_RX.replace(cleaned, "[REDACTED_SUBJECT_ID]")
+
+            val lines = cleaned.lines()
+            var consecutiveCsvRows = 0
+            val out = ArrayList<String>(lines.size)
+            for (line in lines) {
+                val looksLikeCsvRow = CSV_ROW_BLOCK_RX.matches(line.trim()) && line.any { it.isDigit() }
+                if (looksLikeCsvRow) {
+                    consecutiveCsvRows++
+                    if (consecutiveCsvRows == 1) {
+                        out.add(line) // Keep at most a single line (e.g. header-like context)
+                    } else if (consecutiveCsvRows == 2) {
+                        out.add("[REDACTED_CSV_ROWS: raw tabular records omitted for patient privacy]")
+                    }
+                } else {
+                    consecutiveCsvRows = 0
+                    out.add(line)
+                }
+            }
+            return out.joinToString("\n").take(12_000)
+        }
     }
 }

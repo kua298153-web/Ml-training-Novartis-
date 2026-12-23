@@ -1,6 +1,7 @@
 """Google Colab / Kaggle Hardened Backend Launcher.
 
-Upload novartis_ml_engine.py, server.py, and requirements.txt into the same folder, then run:
+Upload novartis_ml_engine.py, novartis_store.py, report_exporter.py, git_tracker.py,
+server.py, and requirements.txt into the same folder, then run:
     !pip -q install -r requirements.txt
 
 SECURITY NOTES:

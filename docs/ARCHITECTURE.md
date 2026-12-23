@@ -1,62 +1,56 @@
-# Novartis ML — Architecture, Methodology & Security Guide
+# Novartis ML — Architecture, Clinical Methodology & Security Guide (v3.0.0)
+
+> **Research-Use-Only Disclaimer**: This software is a research ML platform. It is **not** a cleared medical device, SaMD, or clinical decision-support system, and must **not** be used for patient diagnosis, prognosis, or treatment decisions.
 
 ## 1. System Architecture
-- **Android Control Plane (Kotlin / Jetpack Compose / M3)** — manages encrypted backend credentials, dataset inspection/upload, experiment launch/monitoring/cancellation, genuine results review, research notebooks (`.ipynb` v4.5+), and an optional High-Thinking AI clinical audit advisor (Firebase AI Logic).
-- **FastAPI Backend (`app/src/main/res/raw/server.py`)** — authoritative compute & job orchestrator. Enforces constant-time Bearer token authentication, trusted-proxy IP resolution, rate limiting, safe ZIP extraction, dataset versioning (HTTP 409 overwrite protection), and persistent threaded training jobs with crash recovery.
-- **Clinical Survival ML Engine (`app/src/main/res/raw/novartis_ml_engine.py`, v2.1.0)** — executes genuine end-to-end training & evaluation with zero synthetic previews or hardcoded metrics.
-  - Uses `lifelines` (`CoxPHFitter`, Schoenfeld PH rank test) and `xgboost` (`survival:cox`) when installed.
-  - Also includes zero-dependency pure-Python mathematical survival estimators (`RidgeCoxModel` trained via Breslow partial log-likelihood, `SurvivalStumpEnsemble` bagged Nelson-Aalen log-rank forest, and `FoldPreprocessor`) so real training works in minimal Python 3.11+ environments (always tagging exact `backend` name in the report).
-- **Secure Launcher (`app/src/main/res/raw/colab_kaggle_launcher.py`)** — provisions `cloudflared` pinned to `2026.12.2` with verified official `amd64`/`arm64` SHA-256 checksums, sets `NOVARTIS_TRUSTED_PROXIES=127.0.0.1,::1`, and suppresses raw bearer token printing unless `NOVARTIS_PRINT_TOKEN=1`.
+- **Android Control Plane (`Kotlin` / Jetpack Compose / Material 3)** — manages encrypted backend credentials (`AndroidKeyStore` AES-256-GCM), bounded local CSV inspection, content-sniffed uploads, **explicit time-origin confirmation**, capability-gated training submission, durable run polling/search, landmark-specific evaluation inspection, calibration plots, versioned model registry, identical-cohort side-by-side comparison, PDF/CSV/JSON/Model/Audit-Notebook exports, lossless `.ipynb` v4.5+ editing, optional HTTPS/WSS Jupyter Server execution, guarded local Git commits, and a de-identified High-Thinking AI audit advisor (`gemini-4-carbon`, `ThinkingLevel.HIGH`, no `maxOutputTokens`).
+- **FastAPI Backend (`app/src/main/res/raw/server.py`, v3.0.0)** — authoritative orchestrator enforcing constant-time Bearer auth (`secrets.compare_digest`), trusted-proxy IP resolution, rate limiting, content-sniffed bounded uploads (`250 MiB`), safe ZIP checks, HTTP 409 overwrite guards, concurrency limits (`NOVARTIS_MAX_CONCURRENT_JOBS`), idempotency keys, secret-redacted logs, and restart crash recovery.
+- **SQLite WAL Store (`app/src/main/res/raw/novartis_store.py`)** — transactional durability via stdlib `sqlite3` across `schema_meta`, `datasets`, `dataset_versions`, `time_origin_attestations`, `jobs` (strict legal state machine), `runs`, `model_registry` (`research_internal_only` default), and `audit_events`.
+- **Survival ML Engine (`app/src/main/res/raw/novartis_ml_engine.py`, v3.0.0)** — enforces:
+  1. **Explicit time-origin gate** (`baseline_relative` vs `landmark_relative`) with statistical evidence inspection and user-attested rationale (never silently assumes or double-subtracts).
+  2. **Exact landmark risk-set construction** without mutating raw records or collapsing repeated landmarks via `max(time)`/`any(event)`.
+  3. **Feature-time provenance audit** comparing windowed timestamp features against `LANDMARK_DAY` (excludes `unknown` by default unless attested).
+  4. **Honest estimator capability probing** (`probe_capabilities`) with startup/submission smoke tests and zero silent substitutions (`pure_python_cox_ridge_experimental`, `lifelines_coxph`, `xgboost_survival_cox`, `sksurv_rsf`).
+  5. **Honest proportional-hazards status** (`not_performed` unless `lifelines` executes formal Schoenfeld residuals).
+  6. **Censoring-aware evaluation**: Harrell C, Uno IPCW C, IPCW td-AUC, IPCW Brier, IBS, KM baseline skill, tertile calibration bins, patient-cluster bootstrap 95% CIs (valid/total counts), subgroup C-index (min patients/events), and non-causal coefficient attributions (`causal: false`).
+  7. **Reference-based covariate drift** (PSI, two-sample KS, missingness delta) with non-causal caveat, and **6-field protocol compatibility checks** before displaying comparison deltas.
+- **Pure-Python Exporters (`app/src/main/res/raw/report_exporter.py`)** — zero-dependency PDF 1.4 multi-page report generator, normalized CSV export, canonical deterministic JSON serializer, and reproducible `.ipynb` v4.5 audit notebook builder.
+- **Guarded Local Git Tracker (`app/src/main/res/raw/git_tracker.py`)** — isolates version control to `WORKSPACE/research_repo`, allowlists clean code/configs/notebooks, blocks datasets/DBs/`.env`/keystores/model binaries, scans content for secrets and embedded patient-ID outputs, and never pushes remotely or rewrites history.
 
-## 2. Backend REST API Contract
+## 2. Backend REST API Contract (v3.0.0)
 All endpoints except `/health` require `Authorization: Bearer <NOVARTIS_API_TOKEN>`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/health` | Engine version and scientific stack flags (`lifelines`, `xgboost`, `scipy`, `numpy_pandas`) |
-| `GET` | `/datasets` | List uploaded datasets with SHA-256, version, size, upload timestamp |
-| `POST` | `/datasets/upload?overwrite=false` | Bounded 250 MiB streaming CSV/ZIP upload (returns HTTP 409 if exists and `overwrite=false`) |
-| `GET` | `/datasets/{filename}/validate` | Schema, patient-group, temporal-leakage, duplicate, and feature-exclusion audit |
-| `POST` | `/runs/start` | Launch real background training run (`dataset_name`, `cv_folds`, `horizons`, `models`, `seed`) |
-| `GET` | `/runs` | List persisted runs (newest first) |
-| `GET` | `/runs/{run_id}` | Current run state, progress `[0..1]`, error, artifact hashes |
-| `GET` | `/runs/{run_id}/logs?limit=100` | Structured `logs.jsonl` entries |
-| `POST` | `/runs/{run_id}/pause` / `resume` / `cancel` | Cooperative job control checkpoints |
-| `GET` | `/runs/{run_id}/report` | Download immutable `training_report_{run_id}.json` |
-| `GET` | `/runs/{run_id}/model` | Download persisted `model_{run_id}.json` |
+| `GET` | `/health` | Service & engine version + capability manifest |
+| `GET` | `/capabilities` | Full smoke-tested estimator availability, versions, reasons, install hints |
+| `GET` | `/datasets` / `/datasets/{name}/versions` | Versioned datasets + time-origin confirmation status |
+| `POST` | `/datasets/upload?overwrite=false` | Content-sniffed 250 MiB upload (HTTP 409 overwrite guard; resets attestation) |
+| `GET` | `/datasets/{name}/validate` | Technical quality score, findings, provenance, and origin recommendation |
+| `GET` | `/datasets/{name}/time-origin/recommend` | Evidence-based `baseline_relative` vs `landmark_relative` recommendation |
+| `POST` | `/datasets/{name}/time-origin/confirm` | Record user-attested time origin, schema mapping, and rationale |
+| `GET` | `/drift?reference_dataset=&current_dataset=` | PSI, two-sample KS, missingness delta + non-causal caveat |
+| `POST` | `/runs/start` | Launch idempotent durable survival job (re-checks attestation & estimators) |
+| `GET` | `/runs` / `/runs/{id}` / `/runs/{id}/logs` | Searchable run history, state machine status, interruptibility flag, logs |
+| `POST` | `/runs/{id}/pause` / `resume` / `cancel` | Cooperative checkpoint control |
+| `GET` | `/runs/{id}/report` / `/report/csv` / `/report/pdf` / `/audit-notebook` / `/model` | Immutable exports & model artifact |
+| `GET` | `/registry` / `POST /registry/{id}/status` | Model registry (`research_internal_only` default) |
+| `GET` | `/compare?run_a=&run_b=` | Identical-cohort protocol verification & metric deltas |
+| `GET` | `/git/status` / `/git/diff` / `/git/history` | Guarded local Git inspection |
+| `POST` | `/git/snapshot` / `/git/commit` | Secret-scanned file snapshot & commit |
+| `GET` | `/audit` | Structured audit event log |
 
-## 3. Clinical ML Methodology & Leakage Protections
-- **Patient-level grouping**: All splits (train/holdout and CV folds) group by `USUBJID` (or equivalent identifier) with explicit `verify_zero_patient_overlap(...) == 0` assertions.
-- **Split column audit**: Honors an existing `split` column *only* when all rows map cleanly and zero patients cross partitions; otherwise rejects it, logs the exact reason, and falls back to deterministic patient-grouped holdout.
-- **Biomarker preservation vs outcome exclusion**: Protects valid clinical predictors (`PD_L1`, `PDL1_SCORE`, `PD_1`, `ECG_*`, `QTCF`) while excluding IDs, split metadata, targets, censoring/outcome fields (`PD_DATE`, `PD_STATUS`), and future/post-outcome columns.
-- **Temporal leakage audit**: Flags rows where `LANDMARK_DAY`, `ECG_last_day`, or `ECG_first_day` exceed `PROGRESSDAY`.
-- **In-fold preprocessing**: Median imputation, z-score scaling, and bounded one-hot encoding are fitted exclusively inside each training partition.
-- **Metrics reported**:
-  - Row/landmark and **patient-deduplicated** Harrell's C-index (never treating repeated landmarks as independent patients).
-  - Patient-cluster bootstrap 95% confidence intervals.
-  - Uno's IPCW C-index, O(N log N) IPCW time-dependent AUC, IPCW Brier score, and Integrated Brier Score (IBS).
-  - Null Kaplan-Meier baseline IBS & Brier skill score (`1 - IBS / KM_IBS`).
-  - Calibration tertile checks, proportional-hazards diagnostics (lifelines Schoenfeld rank test or Spearman rank proxy), subgroup C-index (`ARM`/`SEX`/`RACE`/`AGE_GROUP`), and real observed KM tertile survival curves.
-- **Reproducibility**: Explicit random seed, dataset SHA-256, split fingerprint, engine version, and model artifacts persisted per run under `workspace/runs/{run_id}/`.
+## 3. Automated CI Matrix (`.github/workflows/ci.yml`)
+1. **`python-minimal`**: Python 3.11 stdlib-only compile + `unittest` verifying honest disabled estimator states, pure-Python experimental baseline, SQLite store, PDF/CSV/JSON/notebook exports, drift, compatibility, and guarded Git.
+2. **`python-full-scientific`**: Python 3.11 + pinned `requirements.txt` (`fastapi`, `numpy`, `pandas`, `scipy`, `lifelines`, `xgboost`, `scikit-learn`) testing genuine optional survival libraries.
+3. **`android-build-test`**: JDK 17 running `./gradlew :app:assembleDebug :app:testDebugUnitTest`.
 
 ## 4. Security & Privacy Controls
-- **Credentials**: Stored encrypted via `AndroidKeyStore` AES-256-GCM (`KeystoreCredentialStore.kt`) with automatic legacy plaintext purge.
-- **Backups**: `android:allowBackup="false"` plus explicit exclusions in `backup_rules.xml` and `data_extraction_rules.xml` for `novartis_secure_creds.xml`, App Check debug store, and `research_notebooks`.
-- **Transport**: Global cleartext block in `network_security_config.xml`; HTTPS/WSS enforced on both FastAPI and Jupyter remote clients (HTTP/WS allowed only for `localhost`, `127.0.0.1`, `::1`, `10.0.2.2`).
-- **Trusted Proxy Rate Limiting**: `resolve_client_ip()` honors `X-Forwarded-For` *only* when the direct peer IP is in `NOVARTIS_TRUSTED_PROXIES`.
-- **Safe Archives & Bounded I/O**: ZIP uploads reject path traversal, symlinks, compression ratio > 100, > 100 members, and > 500 MiB uncompressed. Notebook imports cap reads at 10 MiB (`readBoundedBytes`).
-- **Notebook Safety**: Lossless `nbformat` v4.5+ parsing with no unrestricted local shell execution; HTML/SVG outputs are flagged/isolated rather than executed. Remote Jupyter execution correlates both `execute_reply` and `iopub status: idle` by `parent_header.msg_id` and redacts bearer/token strings from logs/outputs.
-- **PHI / Privacy Rule**: Raw patient IDs (`USUBJID`), CSV rows, and tokens are never written to reports, server logs, model artifacts, or AI prompts. Do **not** upload identifiable clinical PHI over public quick tunnels (`trycloudflare.com`) or unapproved Colab/Kaggle environments.
+- Encrypted credentials in `AndroidKeyStore` AES-256-GCM; `allowBackup="false"`; backup/extraction exclusions.
+- Global cleartext block (`network_security_config.xml`); HTTPS/WSS required for remote FastAPI and Jupyter hosts.
+- Client-side `ClinicalAiAdvisor.sanitizePromptForAi()` redacts bearer/API tokens, raw subject IDs (`SUBJ-001`, `PAT_1234`), and pasted multi-column CSV row dumps before invoking Firebase AI Logic.
+- Zero raw patient identifiers (`USUBJID` values), CSV rows, or secrets in logs, reports, artifacts, Git commits, or AI prompts.
 
-## 5. Backend Deployment & Environment Variables
-1. Create a Python 3.11+ virtualenv and install dependencies from `requirements.txt` (note: `scikit-survival` is intentionally commented out due to GPL-3.0 licensing).
-2. Configure environment variables (never commit real secrets):
-   - `NOVARTIS_API_TOKEN` — strong random bearer token (required; server returns HTTP 503 if unset).
-   - `NOVARTIS_WORKSPACE` — persistent storage directory (default `./workspace`).
-   - `NOVARTIS_TRUSTED_PROXIES` — comma-separated trusted reverse-proxy IPs (default `127.0.0.1,::1`).
-   - `NOVARTIS_PRINT_TOKEN` — set to `1` only when intentionally displaying the launcher token on a private console.
-3. Run: `uvicorn server:app --host 127.0.0.1 --port 8000` behind TLS (reverse proxy or pinned `cloudflared` tunnel).
-
-## 6. Firebase AI Logic & Known Environment Limitations
-- **AI Advisor**: Configured via Firebase AI Logic (`gemini-4-carbon`, `ThinkingLevel.HIGH`, no `maxOutputTokens`) with Firebase App Check (`RecaptchaAppCheckProviderFactory` for release, debug provider for debug builds). Requires Firebase App Check enforcement verification and billing monitoring before broad production release.
-- **Container Limitations**: Verification in this build environment runs on Python 3.11.2 stdlib only (`fastapi`, `uvicorn`, `pandas`, `numpy`, `scipy`, `lifelines`, and `xgboost` are not preinstalled). Live FastAPI HTTP route tests, `lifelines.CoxPHFitter` / Schoenfeld tests, `xgboost` `survival:cox` runs, and live streaming-emulator/Firebase App Check round-trips should be executed in the target deployment environment.
+## 5. Setup & Known Environment Limits
+- **Environment variables**: `NOVARTIS_API_TOKEN` (required; HTTP 503 if unset), `NOVARTIS_WORKSPACE` (default `./workspace`), `NOVARTIS_TRUSTED_PROXIES` (default `127.0.0.1,::1`), `NOVARTIS_MAX_CONCURRENT_JOBS` (default `2`), `NOVARTIS_PRINT_TOKEN` (`0` default).
+- **Local container limits**: This cloud build environment provides Python 3.11.2 stdlib + `/usr/bin/git` + Gradle/JDK without `fastapi`, `uvicorn`, `pandas`, `numpy`, `scipy`, `lifelines`, `xgboost`, or `scikit-survival`, and cannot clone external GitHub URLs or run live ADB/emulator instrumentation. Run the full scientific and live backend/App Check checks in your target environment via the CI matrix above.

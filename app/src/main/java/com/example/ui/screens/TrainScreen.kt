@@ -55,7 +55,9 @@ fun TrainScreen(
     onCvFoldsChange: (Int) -> Unit,
     onSeedChange: (String) -> Unit,
     onHorizonsChange: (String) -> Unit,
-    onToggleModel: (String) -> Unit,
+    onPrimaryMetricChange: (String) -> Unit,
+    onToggleEstimator: (String) -> Unit,
+    onRunSearchChange: (String) -> Unit,
     onStartTraining: () -> Unit,
     onTogglePause: () -> Unit,
     onStopTraining: () -> Unit,
@@ -65,9 +67,11 @@ fun TrainScreen(
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalStatusColors.current
-    val availableModels = listOf("CoxPH_Ridge", "XGBoost_Survival_Cox", "RandomSurvivalForest")
-    val isActive = uiState.runPhase == RunPhase.RUNNING || uiState.runPhase == RunPhase.QUEUED
+    val activeDs = uiState.remoteDatasets.firstOrNull { it.filename == uiState.selectedDataset }
+    val originConfirmed = activeDs?.timeOriginConfirmed == true
+    val isActive = uiState.runPhase in setOf(RunPhase.RUNNING, RunPhase.QUEUED, RunPhase.PAUSE_REQUESTED, RunPhase.RESUME_REQUESTED)
     val isPaused = uiState.runPhase == RunPhase.PAUSED
+    val metrics = listOf("ipcw_c", "harrell_c", "td_auc", "brier_skill_vs_km")
 
     Column(
         modifier = modifier
@@ -83,24 +87,15 @@ fun TrainScreen(
         ) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        Icons.Rounded.VerifiedUser,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Text(
-                        text = "Breast-Cancer PFS Training Engine",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
+                    Text("Breast-Cancer PFS Training Engine", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
                 Text(
-                    text = "Executes real patient-grouped survival training jobs on your secured FastAPI backend. No simulated progress or hardcoded scores.",
+                    "Durable SQLite-backed landmark survival training. Requires explicit time-origin confirmation and runs only verified available estimators.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     StatusBadge(
                         text = if (uiState.backendOnline) "FastAPI Online" else "Backend Offline",
                         bg = if (uiState.backendOnline) statusColors.completedBg else statusColors.errorBg,
@@ -109,20 +104,23 @@ fun TrainScreen(
                     StatusBadge(
                         text = uiState.runPhase.label,
                         bg = when (uiState.runPhase) {
-                            RunPhase.RUNNING, RunPhase.QUEUED -> statusColors.runningBg
-                            RunPhase.COMPLETED -> statusColors.completedBg
-                            RunPhase.PAUSED, RunPhase.CANCELLING -> statusColors.warningBg
+                            RunPhase.RUNNING, RunPhase.QUEUED, RunPhase.RESUME_REQUESTED -> statusColors.runningBg
+                            RunPhase.SUCCEEDED -> statusColors.completedBg
+                            RunPhase.PAUSED, RunPhase.PAUSE_REQUESTED, RunPhase.CANCELLING -> statusColors.warningBg
                             RunPhase.FAILED, RunPhase.INTERRUPTED -> statusColors.errorBg
                             else -> MaterialTheme.colorScheme.surface
                         },
                         fg = when (uiState.runPhase) {
-                            RunPhase.RUNNING, RunPhase.QUEUED -> statusColors.runningFg
-                            RunPhase.COMPLETED -> statusColors.completedFg
-                            RunPhase.PAUSED, RunPhase.CANCELLING -> statusColors.warningFg
+                            RunPhase.RUNNING, RunPhase.QUEUED, RunPhase.RESUME_REQUESTED -> statusColors.runningFg
+                            RunPhase.SUCCEEDED -> statusColors.completedFg
+                            RunPhase.PAUSED, RunPhase.PAUSE_REQUESTED, RunPhase.CANCELLING -> statusColors.warningFg
                             RunPhase.FAILED, RunPhase.INTERRUPTED -> statusColors.errorFg
                             else -> MaterialTheme.colorScheme.onSurface
                         },
                     )
+                    if (!uiState.runInterruptible && isActive) {
+                        StatusBadge("Step non-interruptible", statusColors.warningBg, statusColors.warningFg)
+                    }
                 }
             }
         }
@@ -134,11 +132,11 @@ fun TrainScreen(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Experiment Configuration", style = MaterialTheme.typography.titleMedium)
+                Text("Experiment Protocol", style = MaterialTheme.typography.titleMedium)
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    color = if (originConfirmed) statusColors.completedBg else statusColors.warningBg,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -147,14 +145,28 @@ fun TrainScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Selected Cohort", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = uiState.selectedDataset.ifBlank { "None uploaded — go to Dataset tab" },
+                                text = uiState.selectedDataset.ifBlank { "No cohort selected — go to Dataset tab" },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
+                                color = if (originConfirmed) statusColors.completedFg else statusColors.warningFg,
+                            )
+                            Text(
+                                text = if (originConfirmed) {
+                                    "Time origin confirmed: ${activeDs?.confirmedOriginMode} (fp=${activeDs?.attestationFingerprint?.take(8)}…)"
+                                } else {
+                                    "Time origin NOT confirmed — confirm in Dataset tab before training"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (originConfirmed) statusColors.completedFg else statusColors.warningFg,
                             )
                         }
-                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = if (originConfirmed) statusColors.completedFg else statusColors.warningFg,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
 
@@ -188,43 +200,69 @@ fun TrainScreen(
                     )
                 }
 
-                Text("Survival Estimators", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    availableModels.forEach { model ->
+                Text("Primary Selection Metric", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    metrics.forEach { m ->
                         FilterChip(
-                            selected = model in uiState.selectedModels,
-                            onClick = { onToggleModel(model) },
-                            label = { Text(model, style = MaterialTheme.typography.labelMedium) },
+                            selected = uiState.primaryMetricName == m,
+                            onClick = { onPrimaryMetricChange(m) },
+                            label = { Text(m, style = MaterialTheme.typography.labelMedium) },
                         )
+                    }
+                }
+
+                Text("Survival Estimators (Capability-Gated)", style = MaterialTheme.typography.labelLarge)
+                if (uiState.capabilities.isEmpty()) {
+                    Text(
+                        "Connect to FastAPI backend to load live verified estimator availability.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        uiState.capabilities.forEach { cap ->
+                            val selected = cap.estimatorId in uiState.selectedEstimatorIds
+                            FilterChip(
+                                selected = selected && cap.available,
+                                enabled = cap.available,
+                                onClick = { onToggleEstimator(cap.estimatorId) },
+                                label = {
+                                    Text(
+                                        text = cap.displayName + when {
+                                            !cap.available -> " (disabled)"
+                                            cap.experimental -> " [exp]"
+                                            else -> ""
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (!cap.available && !cap.disabledReason.isNullOrBlank()) {
+                                Text(
+                                    "  Unavailable: ${cap.disabledReason}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
 
                 if (uiState.runError != null) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = statusColors.errorBg,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = uiState.runError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = statusColors.errorFg,
-                            modifier = Modifier.padding(10.dp),
-                        )
+                    Surface(shape = RoundedCornerShape(10.dp), color = statusColors.errorBg, modifier = Modifier.fillMaxWidth()) {
+                        Text(uiState.runError, style = MaterialTheme.typography.bodySmall, color = statusColors.errorFg, modifier = Modifier.padding(10.dp))
                     }
                 }
 
                 if (uiState.runProgress > 0f || isActive) {
-                    LinearProgressIndicator(
-                        progress = { uiState.runProgress },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    LinearProgressIndicator(progress = { uiState.runProgress }, modifier = Modifier.fillMaxWidth())
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onStartTraining,
-                        enabled = uiState.backendOnline && uiState.selectedDataset.isNotBlank() && !isActive && !isPaused,
+                        enabled = uiState.backendOnline && originConfirmed && uiState.selectedEstimatorIds.isNotEmpty() && !isActive && !isPaused,
                         modifier = Modifier.weight(1f).testTag("start_training_button"),
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -236,11 +274,7 @@ fun TrainScreen(
                         enabled = isActive || isPaused,
                         modifier = Modifier.testTag("pause_training_button"),
                     ) {
-                        Icon(
-                            if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                            contentDescription = "Pause or resume training",
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = "Pause or resume training", modifier = Modifier.size(18.dp))
                     }
                     OutlinedButton(
                         onClick = onStopTraining,
@@ -254,39 +288,46 @@ fun TrainScreen(
                 OutlinedButton(
                     onClick = {
                         onOpenAiAudit(
-                            "Design a leakage-free patient-grouped CV and landmark validation plan for ${uiState.selectedModels.joinToString(", ")} with horizons ${uiState.horizonDaysText} days and ${uiState.cvFolds} folds.",
+                            "Review our landmark-specific survival validation protocol (metric=${uiState.primaryMetricName}, folds=${uiState.cvFolds}, horizons=${uiState.horizonDaysText}, estimators=${uiState.selectedEstimatorIds.joinToString(", ")}).",
                         )
                     },
                     modifier = Modifier.fillMaxWidth().testTag("train_high_thinking_audit"),
                 ) {
                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = statusColors.thinkingFg, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Deep Audit Plan (High Thinking)", color = statusColors.thinkingFg)
+                    Text("Audit Protocol (High Thinking)", color = statusColors.thinkingFg)
                 }
             }
         }
 
-        if (uiState.runHistory.isNotEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Persisted Backend Runs", style = MaterialTheme.typography.titleMedium)
-                        IconButton(onClick = onRefreshRuns) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh runs")
-                        }
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Persisted Run History", style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = onRefreshRuns) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh runs")
                     }
-                    uiState.runHistory.take(8).forEach { r ->
+                }
+                OutlinedTextField(
+                    value = uiState.runSearchQuery,
+                    onValueChange = onRunSearchChange,
+                    label = { Text("Filter by run ID, dataset, or status") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (uiState.runHistory.isEmpty()) {
+                    Text("No persisted runs yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    uiState.runHistory.take(12).forEach { r ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = r.hasReport) { onLoadRunReport(r.runId) },
+                            modifier = Modifier.fillMaxWidth().clickable(enabled = r.hasReport) { onLoadRunReport(r.runId) },
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),

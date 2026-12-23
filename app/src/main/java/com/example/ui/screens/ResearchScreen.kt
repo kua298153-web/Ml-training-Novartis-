@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Stop
@@ -27,6 +28,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -44,10 +47,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.GitCommitEntry
+import com.example.data.GitRepoStatus
 import com.example.data.JupyterConnectionState
 import com.example.data.JupyterConnectionStatus
 import com.example.data.NotebookCell
 import com.example.ui.components.NotebookWorkbench
+import com.example.ui.theme.LocalStatusColors
 
 @Composable
 fun ResearchScreen(
@@ -55,6 +61,11 @@ fun ResearchScreen(
     activeNotebookName: String?,
     activeNotebookJson: String?,
     jupyterState: JupyterConnectionState,
+    backendOnline: Boolean,
+    gitStatus: GitRepoStatus?,
+    gitDiff: String,
+    gitHistory: List<GitCommitEntry>,
+    gitBusy: Boolean,
     onCreateNotebook: () -> Unit,
     onOpenNotebook: (String) -> Unit,
     onImportIpynb: () -> Unit,
@@ -67,11 +78,17 @@ fun ResearchScreen(
     onConnectJupyter: (url: String, token: String) -> Unit,
     onDisconnectJupyter: () -> Unit,
     onInterruptJupyter: () -> Unit,
+    onRefreshGit: () -> Unit,
+    onSnapshotNotebookToGit: () -> Unit,
+    onCommitGit: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val statusColors = LocalStatusColors.current
     var jupyterUrl by remember(jupyterState.serverUrl) { mutableStateOf(jupyterState.serverUrl) }
     var jupyterToken by remember { mutableStateOf("") }
     var showServerPanel by remember { mutableStateOf(false) }
+    var showGitPanel by remember { mutableStateOf(false) }
+    var commitMsg by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -93,25 +110,31 @@ fun ResearchScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Science, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        Text("Research Notebooks (.ipynb)", style = MaterialTheme.typography.titleMedium)
+                        Text("Notebooks & Git", style = MaterialTheme.typography.titleMedium)
                     }
-                    FilledTonalButton(
-                        onClick = { showServerPanel = !showServerPanel },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("toggle_jupyter_server_panel"),
-                    ) {
-                        Text(
-                            text = if (jupyterState.status == JupyterConnectionStatus.CONNECTED) "Jupyter Online" else "Jupyter",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                showGitPanel = !showGitPanel
+                                if (showGitPanel && backendOnline) onRefreshGit()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("toggle_git_panel"),
+                        ) {
+                            Text("Git", style = MaterialTheme.typography.labelMedium)
+                        }
+                        FilledTonalButton(
+                            onClick = { showServerPanel = !showServerPanel },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("toggle_jupyter_server_panel"),
+                        ) {
+                            Text(if (jupyterState.status == JupyterConnectionStatus.CONNECTED) "Jupyter On" else "Jupyter", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilledTonalButton(
-                        onClick = onCreateNotebook,
-                        modifier = Modifier.weight(1f).testTag("new_notebook_button"),
-                    ) {
+                    FilledTonalButton(onClick = onCreateNotebook, modifier = Modifier.weight(1f).testTag("new_notebook_button")) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("New")
@@ -121,11 +144,7 @@ fun ResearchScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("Import")
                     }
-                    OutlinedButton(
-                        onClick = onSaveIpynbToSaf,
-                        enabled = activeNotebookJson != null,
-                        modifier = Modifier.weight(1f),
-                    ) {
+                    OutlinedButton(onClick = onSaveIpynbToSaf, enabled = activeNotebookJson != null, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Save")
@@ -142,9 +161,7 @@ fun ResearchScreen(
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clickable { onOpenNotebook(name) },
+                                modifier = Modifier.minimumInteractiveComponentSize().clickable { onOpenNotebook(name) },
                             ) {
                                 Text(
                                     text = name,
@@ -162,44 +179,55 @@ fun ResearchScreen(
                     if (jupyterState.status == JupyterConnectionStatus.CONNECTED) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            Text(
-                                text = "Connected: ${jupyterState.kernelId.take(8)} (${jupyterState.kernelState})",
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedButton(onClick = onInterruptJupyter) {
-                                Icon(Icons.Rounded.Stop, contentDescription = "Interrupt kernel", modifier = Modifier.size(16.dp))
-                            }
+                            Text("Connected: ${jupyterState.kernelId.take(8)} (${jupyterState.kernelState})", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            OutlinedButton(onClick = onInterruptJupyter) { Icon(Icons.Rounded.Stop, contentDescription = "Interrupt kernel", modifier = Modifier.size(16.dp)) }
                             OutlinedButton(onClick = onDisconnectJupyter) { Text("Disconnect") }
                         }
                     } else {
                         Text(
-                            text = "Optional HTTPS/WSS Jupyter Server (distinct from the Novartis FastAPI backend and the external Colab browser).",
+                            "Optional HTTPS/WSS Jupyter Server (distinct from FastAPI training backend).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedTextField(
-                            value = jupyterUrl,
-                            onValueChange = { jupyterUrl = it },
-                            label = { Text("Jupyter Server URL (https://…)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("jupyter_url_input"),
-                        )
-                        OutlinedTextField(
-                            value = jupyterToken,
-                            onValueChange = { jupyterToken = it },
-                            label = { Text("Auth Token (in-memory only)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("jupyter_token_input"),
-                        )
+                        OutlinedTextField(value = jupyterUrl, onValueChange = { jupyterUrl = it }, label = { Text("Jupyter URL (https://…)") }, singleLine = true, modifier = Modifier.fillMaxWidth().testTag("jupyter_url_input"))
+                        OutlinedTextField(value = jupyterToken, onValueChange = { jupyterToken = it }, label = { Text("Auth Token (in-memory only)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth().testTag("jupyter_token_input"))
                         if (jupyterState.lastError.isNotBlank()) {
                             Text(jupyterState.lastError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
-                        Button(
-                            onClick = { onConnectJupyter(jupyterUrl, jupyterToken) },
-                            modifier = Modifier.fillMaxWidth().testTag("jupyter_connect_button"),
-                        ) { Text("Connect Remote Jupyter") }
+                        Button(onClick = { onConnectJupyter(jupyterUrl, jupyterToken) }, modifier = Modifier.fillMaxWidth().testTag("jupyter_connect_button")) { Text("Connect Remote Jupyter") }
+                    }
+                }
+
+                if (showGitPanel) {
+                    if (!backendOnline) {
+                        Text("Connect the FastAPI backend to use the guarded local Git research repo.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Guarded Git (${gitStatus?.branch ?: "main"}) — blocks datasets/secrets/IDs", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            IconButton(onClick = onRefreshGit) { Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Git status") }
+                        }
+                        if (gitBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        OutlinedButton(onClick = onSnapshotNotebookToGit, enabled = activeNotebookJson != null, modifier = Modifier.fillMaxWidth()) {
+                            Text("Snapshot Active Notebook (secret-scanned)")
+                        }
+                        gitStatus?.let { st ->
+                            Text("Eligible: ${st.eligible.size} • Blocked by guard: ${st.rejected.size}", style = MaterialTheme.typography.labelSmall)
+                            st.rejected.take(3).forEach { r ->
+                                Text("BLOCKED ${r.path}: ${r.detail}", style = MaterialTheme.typography.labelSmall, color = statusColors.errorFg)
+                            }
+                        }
+                        if (gitDiff.isNotBlank()) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), modifier = Modifier.fillMaxWidth()) {
+                                Text(gitDiff.take(400), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(8.dp))
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(value = commitMsg, onValueChange = { commitMsg = it }, label = { Text("Commit message") }, singleLine = true, modifier = Modifier.weight(1f))
+                            Button(onClick = { onCommitGit(commitMsg); commitMsg = "" }, enabled = commitMsg.trim().length >= 3) { Text("Commit") }
+                        }
+                        gitHistory.take(4).forEach { c ->
+                            Text("${c.shortSha} • ${c.message}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -214,11 +242,7 @@ fun ResearchScreen(
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("No Research Notebook Open", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Tap 'New' to create a lossless nbformat v4.5+ survival audit notebook or 'Import' to open an existing .ipynb file.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Text("Tap 'New' for a lossless nbformat v4.5+ survival audit notebook or 'Import' to open an existing .ipynb file.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {

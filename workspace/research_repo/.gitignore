@@ -1,0 +1,22 @@
+# Novartis ML guarded research repository exclusions
+*.csv
+*.tsv
+*.parquet
+*.zip
+*.tar
+*.gz
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.jks
+*.keystore
+*.pem
+*.key
+*.pkl
+*.joblib
+*.pt
+*.h5
+workspace/
+datasets/

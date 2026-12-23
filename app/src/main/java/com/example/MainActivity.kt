@@ -120,19 +120,13 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
     }
 
     val inspectCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            vm.inspectAndOptionallyUploadCsv(uri, resolveDisplayName(context, uri, "dataset.csv"), uploadAfterPreview = false)
-        }
+        if (uri != null) vm.inspectAndOptionallyUploadCsv(uri, resolveDisplayName(context, uri, "dataset.csv"), uploadAfterPreview = false)
     }
     val uploadCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            vm.inspectAndOptionallyUploadCsv(uri, resolveDisplayName(context, uri, "dataset.csv"), uploadAfterPreview = true)
-        }
+        if (uri != null) vm.inspectAndOptionallyUploadCsv(uri, resolveDisplayName(context, uri, "dataset.csv"), uploadAfterPreview = true)
     }
     val importIpynbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            vm.importNotebookFromUri(uri, resolveDisplayName(context, uri, "imported.ipynb"))
-        }
+        if (uri != null) vm.importNotebookFromUri(uri, resolveDisplayName(context, uri, "imported.ipynb"))
     }
     val exportIpynbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ipynb+json")) { uri ->
         if (uri != null) vm.saveActiveNotebookToSaf(uri)
@@ -140,8 +134,14 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
     val exportPyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-python")) { uri ->
         if (uri != null) vm.exportActiveNotebookAsPython(uri)
     }
-    val exportReportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) vm.downloadReportToSaf(uri)
+    val exportJsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.downloadReportToSaf(uri, "json")
+    }
+    val exportCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) vm.downloadReportToSaf(uri, "csv")
+    }
+    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) vm.downloadReportToSaf(uri, "pdf")
     }
     val exportModelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.downloadModelToSaf(uri)
@@ -158,15 +158,8 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                     title = { Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge) },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     actions = {
-                        IconButton(
-                            onClick = { vm.openAiAuditSheet(null) },
-                            modifier = Modifier.testTag("open_high_thinking_ai_button"),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Psychology,
-                                contentDescription = stringResource(R.string.ai_advisor_title),
-                                tint = LocalStatusColors.current.thinkingFg,
-                            )
+                        IconButton(onClick = { vm.openAiAuditSheet(null) }, modifier = Modifier.testTag("open_high_thinking_ai_button")) {
+                            Icon(Icons.Rounded.Psychology, contentDescription = stringResource(R.string.ai_advisor_title), tint = LocalStatusColors.current.thinkingFg)
                         }
                     },
                 )
@@ -179,12 +172,7 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { vm.selectDestination(item.dest) },
-                                icon = {
-                                    Icon(
-                                        if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes),
-                                    )
-                                },
+                                icon = { Icon(if (selected) item.selectedIcon else item.unselectedIcon, contentDescription = stringResource(item.labelRes)) },
                                 label = { Text(stringResource(item.labelRes)) },
                                 modifier = Modifier.testTag(item.tag),
                             )
@@ -201,12 +189,7 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { vm.selectDestination(item.dest) },
-                                icon = {
-                                    Icon(
-                                        if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes),
-                                    )
-                                },
+                                icon = { Icon(if (selected) item.selectedIcon else item.unselectedIcon, contentDescription = stringResource(item.labelRes)) },
                                 label = { Text(stringResource(item.labelRes)) },
                                 modifier = Modifier.testTag(item.tag),
                             )
@@ -222,11 +205,13 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                                 onCvFoldsChange = vm::updateCvFolds,
                                 onSeedChange = vm::updateSeed,
                                 onHorizonsChange = vm::updateHorizons,
-                                onToggleModel = vm::toggleModel,
+                                onPrimaryMetricChange = vm::updatePrimaryMetric,
+                                onToggleEstimator = vm::toggleEstimator,
+                                onRunSearchChange = vm::updateRunSearchQuery,
                                 onStartTraining = vm::startTraining,
                                 onTogglePause = vm::togglePauseTraining,
                                 onStopTraining = vm::stopTraining,
-                                onRefreshRuns = vm::refreshRuns,
+                                onRefreshRuns = { vm.refreshRuns() },
                                 onLoadRunReport = vm::loadRunReport,
                                 onOpenAiAudit = vm::openAiAuditSheet,
                             )
@@ -237,18 +222,35 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                                 onOverwriteToggle = vm::setOverwriteExistingDataset,
                                 onValidateRemote = { vm.validateRemoteDataset() },
                                 onSelectDataset = vm::selectDataset,
+                                onSchemaChange = vm::updateSchemaMapping,
+                                onOriginModeChange = vm::updateOriginSelection,
+                                onOriginRationaleChange = vm::updateOriginRationale,
+                                onConfirmTimeOrigin = vm::confirmTimeOrigin,
+                                onSelectDriftRef = vm::selectDriftRefDataset,
+                                onRunDrift = vm::runDriftAnalysis,
                                 onOpenAiAudit = vm::openAiAuditSheet,
                             )
                             AppDestination.RESULTS -> ResultsScreen(
                                 uiState = uiState,
-                                onExportReport = {
+                                onExportJson = {
                                     val rid = uiState.latestReport?.runId ?: "latest"
-                                    exportReportLauncher.launch("training_report_$rid.json")
+                                    exportJsonLauncher.launch("training_report_$rid.json")
+                                },
+                                onExportCsv = {
+                                    val rid = uiState.latestReport?.runId ?: "latest"
+                                    exportCsvLauncher.launch("training_report_$rid.csv")
+                                },
+                                onExportPdf = {
+                                    val rid = uiState.latestReport?.runId ?: "latest"
+                                    exportPdfLauncher.launch("training_report_$rid.pdf")
                                 },
                                 onDownloadModel = {
                                     val rid = uiState.latestReport?.runId ?: uiState.activeRunId ?: "latest"
                                     exportModelLauncher.launch("model_$rid.json")
                                 },
+                                onGenerateAuditNotebook = vm::generateAuditNotebookFromRun,
+                                onSelectCompareRuns = vm::selectCompareRuns,
+                                onCompareRuns = vm::compareSelectedRuns,
                                 onOpenAiAudit = vm::openAiAuditSheet,
                             )
                             AppDestination.NOTEBOOKS -> ResearchScreen(
@@ -256,6 +258,11 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                                 activeNotebookName = uiState.activeNotebookName,
                                 activeNotebookJson = uiState.activeNotebookJson,
                                 jupyterState = jupyterState,
+                                backendOnline = uiState.backendOnline,
+                                gitStatus = uiState.gitStatus,
+                                gitDiff = uiState.gitDiff,
+                                gitHistory = uiState.gitHistory,
+                                gitBusy = uiState.gitBusy,
                                 onCreateNotebook = vm::createAuditNotebook,
                                 onOpenNotebook = vm::openNotebook,
                                 onImportIpynb = { importIpynbLauncher.launch(arrayOf("*/*")) },
@@ -275,6 +282,9 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                                 onConnectJupyter = vm::connectRemoteJupyter,
                                 onDisconnectJupyter = vm::disconnectRemoteJupyter,
                                 onInterruptJupyter = vm::interruptRemoteJupyter,
+                                onRefreshGit = vm::refreshGitStatus,
+                                onSnapshotNotebookToGit = vm::snapshotActiveNotebookToGit,
+                                onCommitGit = vm::commitGuardedGit,
                             )
                             AppDestination.BACKEND -> BackendScreen(
                                 uiState = uiState,
