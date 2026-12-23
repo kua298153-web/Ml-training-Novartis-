@@ -13,8 +13,9 @@ import unittest
 import zipfile
 from pathlib import Path
 
-RAW_DIR = Path(__file__).resolve().parents[1] / "app" / "src" / "main" / "res" / "raw"
-sys.path.insert(0, str(RAW_DIR))
+ROOT_DIR = Path(__file__).resolve().parents[1]
+RAW_DIR = ROOT_DIR / "app" / "src" / "main" / "res" / "raw"
+sys.path.insert(0, str(RAW_DIR if RAW_DIR.is_dir() else ROOT_DIR))
 
 import git_tracker  # noqa: E402
 import novartis_ml_engine as ml  # noqa: E402

@@ -1,0 +1,68 @@
+=== APK INSPECTION REPORT ===
+File: release/novartis-ml-v1.0-debug.apk
+-rw-r--r-- 1 appuser appuser 25M Dec 23 20:18 release/novartis-ml-v1.0-debug.apk
+SHA-256: c38a74600227e4ad1f4979c3cc789695a98129e2a2bbb4e9ff6aa5ef85de8979
+
+--- output-metadata.json ---
+{
+  "version": 3,
+  "artifactType": {
+    "type": "APK",
+    "kind": "Directory"
+  },
+  "applicationId": "com.aistudio.novartisml.kxrqvn",
+  "variantName": "debug",
+  "elements": [
+    {
+      "type": "SINGLE",
+      "filters": [],
+      "attributes": [],
+      "versionCode": 1,
+      "versionName": "1.0",
+      "outputFile": "app-debug.apk"
+    }
+  ],
+  "elementType": "File",
+  "minSdkVersionForDexing": 24
+}
+--- aapt2 dump badging ---
+package: name='com.aistudio.novartisml.kxrqvn' versionCode='1' versionName='1.0' platformBuildVersionName='17' platformBuildVersionCode='37' compileSdkVersion='37' compileSdkVersionCodename='17'
+minSdkVersion:'24'
+targetSdkVersion:'37'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='com.google.android.providers.gsf.permission.READ_GSERVICES'
+uses-permission: name='com.aistudio.novartisml.kxrqvn.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+application-label:'Novartis ML'
+application-debuggable
+launchable-activity: name='com.example.MainActivity'  label='Novartis ML' icon=''
+locales: '--_--' 'af' 'am' 'ar' 'as' 'az' 'be' 'bg' 'bn' 'bs' 'ca' 'cs' 'da' 'de' 'el' 'en-AU' 'en-CA' 'en-GB' 'en-IN' 'en-XC' 'es' 'es-US' 'et' 'eu' 'fa' 'fi' 'fr' 'fr-CA' 'gl' 'gu' 'hi' 'hr' 'hu' 'hy' 'in' 'is' 'it' 'iw' 'ja' 'ka' 'kk' 'km' 'kn' 'ko' 'ky' 'lo' 'lt' 'lv' 'mk' 'ml' 'mn' 'mr' 'ms' 'my' 'nb' 'ne' 'nl' 'or' 'pa' 'pl' 'pt' 'pt-BR' 'pt-PT' 'ro' 'ru' 'si' 'sk' 'sl' 'sq' 'sr' 'sr-Latn' 'sv' 'sw' 'ta' 'te' 'th' 'tl' 'tr' 'uk' 'ur' 'uz' 'vi' 'zh-CN' 'zh-HK' 'zh-TW' 'zu'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'
+
+--- apksigner verify ---
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+V2 Signer: certificate DN: CN=Android Debug, O=Android, C=US
+V2 Signer: certificate SHA-256 digest: 83d62fec2b3e25c0ae555c52d6076df3f6c9159c4eb2ecf4b00e4418152bd940
+V2 Signer: certificate SHA-1 digest: 823bacf69af486b521cc06b000e425517aba12ba
+V2 Signer: certificate MD5 digest: 5dfde98db48b48d68bfa084808b488ab
+V2 Signer: key algorithm: RSA
+V2 Signer: key size (bits): 2048
+V2 Signer: public key SHA-256 digest: 189975a8baaac2ca69131b4080e10f428dffec954a07302a0ba8855ed7eea6be
+V2 Signer: public key SHA-1 digest: 82a9b177ba65c6c19373fd5dd9f6d0a693998a23
+V2 Signer: public key MD5 digest: 49ef731a93826a2fba8e769ea0173251
+
+--- zipalign check ---
+zipalign: OK (4-byte aligned)
+
+--- zip integrity ---
+    testing: resources.arsc           OK
+    testing: res/raw/git_tracker.py   OK
+No errors detected in compressed data of release/novartis-ml-v1.0-debug.apk.

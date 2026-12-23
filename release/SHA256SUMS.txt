@@ -1,0 +1,2 @@
+c38a74600227e4ad1f4979c3cc789695a98129e2a2bbb4e9ff6aa5ef85de8979  novartis-ml-v1.0-debug.apk
+48d47063333f8b9dbe460871e192643a7f02f9bddd6aef3af384d5b7838a40c5  novartis-ml-backend-v3.0.0.zip
