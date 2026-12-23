@@ -21,14 +21,27 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import com.example.data.SurvivalCurves
 
 /**
- * Crisp Jetpack Compose Canvas visualization for standardized S(t|x) PFS risk-tertile curves.
+ * Renders genuine Kaplan-Meier observed PFS step curves stratified by predicted risk tertiles.
+ * Shows an honest empty state if no trained curve payload was returned by the backend.
  */
 @Composable
 fun SurvivalTertileChart(
+    curves: SurvivalCurves?,
     modifier: Modifier = Modifier,
 ) {
+    if (curves == null || (curves.low.isEmpty() && curves.mid.isEmpty() && curves.high.isEmpty())) {
+        Text(
+            text = "No survival curve points available (requires at least 9 evaluation rows).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = modifier.padding(vertical = 8.dp),
+        )
+        return
+    }
+
     val gridColor = MaterialTheme.colorScheme.outlineVariant
     val lowRiskColor = Color(0xFF047857)
     val midRiskColor = Color(0xFFB45309)
@@ -38,26 +51,26 @@ fun SurvivalTertileChart(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(150.dp)
+                .height(160.dp)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
             val w = size.width
             val h = size.height
-            // Horizontal survival grid lines (0%, 25%, 50%, 75%, 100%)
             for (i in 0..4) {
                 val y = h * (i / 4f)
                 drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
             }
 
             fun drawStepCurve(points: List<Pair<Float, Float>>, color: Color) {
+                if (points.isEmpty()) return
                 val p = Path()
                 points.forEachIndexed { idx, (tx, sy) ->
-                    val x = tx * w
-                    val y = (1f - sy) * h
+                    val x = tx.coerceIn(0f, 1f) * w
+                    val y = (1f - sy.coerceIn(0f, 1f)) * h
                     if (idx == 0) {
                         p.moveTo(x, y)
                     } else {
-                        val prevY = (1f - points[idx - 1].second) * h
+                        val prevY = (1f - points[idx - 1].second.coerceIn(0f, 1f)) * h
                         p.lineTo(x, prevY)
                         p.lineTo(x, y)
                     }
@@ -65,18 +78,9 @@ fun SurvivalTertileChart(
                 drawPath(p, color = color, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
             }
 
-            drawStepCurve(
-                listOf(0f to 1f, 0.18f to 0.96f, 0.38f to 0.90f, 0.62f to 0.84f, 0.85f to 0.78f, 1f to 0.74f),
-                lowRiskColor,
-            )
-            drawStepCurve(
-                listOf(0f to 1f, 0.15f to 0.91f, 0.33f to 0.79f, 0.56f to 0.66f, 0.80f to 0.56f, 1f to 0.48f),
-                midRiskColor,
-            )
-            drawStepCurve(
-                listOf(0f to 1f, 0.12f to 0.82f, 0.28f to 0.61f, 0.48f to 0.42f, 0.72f to 0.28f, 1f to 0.19f),
-                highRiskColor,
-            )
+            drawStepCurve(curves.low, lowRiskColor)
+            drawStepCurve(curves.mid, midRiskColor)
+            drawStepCurve(curves.high, highRiskColor)
         }
 
         Row(

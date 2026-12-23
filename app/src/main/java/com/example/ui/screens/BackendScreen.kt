@@ -89,6 +89,13 @@ fun BackendScreen(
                 }
 
                 Text(uiState.backendStatusText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                uiState.backendHealth?.let { h ->
+                    Text(
+                        "Engine v${h.engineVersion.ifBlank { h.version }} • lifelines: ${if (h.lifelinesAvailable) "yes" else "pure-Python"} • xgboost: ${if (h.xgboostAvailable) "yes" else "pure-Python"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
 
                 OutlinedTextField(
                     value = urlInput,
@@ -160,6 +167,7 @@ fun BackendScreen(
                 SecurityRow("Keystore AES-256-GCM token encryption & legacy plaintext purge")
                 SecurityRow("allowBackup=false with backup_rules & data_extraction_rules exclusions")
                 SecurityRow("HTTPS/WSS enforced globally; localhost-only cleartext exception")
+                SecurityRow("Trusted-proxy X-Forwarded-For validation & dataset overwrite protection (HTTP 409)")
                 SecurityRow("cloudflared pinned to 2026.12.2 with amd64/arm64 SHA-256 verification")
                 SecurityRow("No unrestricted local shell execution; HTML/SVG notebook outputs isolated")
 

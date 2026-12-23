@@ -119,40 +119,32 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
         BackHandler { vm.selectDestination(AppDestination.TRAIN) }
     }
 
-    val inspectCsvLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+    val inspectCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             vm.inspectAndOptionallyUploadCsv(uri, resolveDisplayName(context, uri, "dataset.csv"), uploadAfterPreview = false)
         }
     }
-
-    val uploadCsvLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+    val uploadCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             vm.inspectAndOptionallyUploadCsv(uri, resolveDisplayName(context, uri, "dataset.csv"), uploadAfterPreview = true)
         }
     }
-
-    val importIpynbLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
+    val importIpynbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             vm.importNotebookFromUri(uri, resolveDisplayName(context, uri, "imported.ipynb"))
         }
     }
-
-    val exportIpynbLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/x-ipynb+json"),
-    ) { uri ->
+    val exportIpynbLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-ipynb+json")) { uri ->
         if (uri != null) vm.saveActiveNotebookToSaf(uri)
     }
-
-    val exportPyLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/x-python"),
-    ) { uri ->
+    val exportPyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/x-python")) { uri ->
         if (uri != null) vm.exportActiveNotebookAsPython(uri)
+    }
+    val exportReportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.downloadReportToSaf(uri)
+    }
+    val exportModelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.downloadModelToSaf(uri)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -163,15 +155,8 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
-                    title = {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                    ),
+                    title = { Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge) },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     actions = {
                         IconButton(
                             onClick = { vm.openAiAuditSheet(null) },
@@ -229,10 +214,7 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                     }
                 }
 
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                     Box(modifier = Modifier.fillMaxSize().widthIn(max = 840.dp)) {
                         when (uiState.destination) {
                             AppDestination.TRAIN -> TrainScreen(
@@ -244,17 +226,29 @@ fun NovartisMLApp(vm: TrainingViewModel = viewModel()) {
                                 onStartTraining = vm::startTraining,
                                 onTogglePause = vm::togglePauseTraining,
                                 onStopTraining = vm::stopTraining,
+                                onRefreshRuns = vm::refreshRuns,
+                                onLoadRunReport = vm::loadRunReport,
                                 onOpenAiAudit = vm::openAiAuditSheet,
                             )
                             AppDestination.DATASET -> DatasetScreen(
                                 uiState = uiState,
                                 onPickInspectCsv = { inspectCsvLauncher.launch(arrayOf("text/*", "application/octet-stream")) },
                                 onPickUploadCsv = { uploadCsvLauncher.launch(arrayOf("text/*", "application/zip", "application/octet-stream")) },
+                                onOverwriteToggle = vm::setOverwriteExistingDataset,
+                                onValidateRemote = { vm.validateRemoteDataset() },
                                 onSelectDataset = vm::selectDataset,
                                 onOpenAiAudit = vm::openAiAuditSheet,
                             )
                             AppDestination.RESULTS -> ResultsScreen(
                                 uiState = uiState,
+                                onExportReport = {
+                                    val rid = uiState.latestReport?.runId ?: "latest"
+                                    exportReportLauncher.launch("training_report_$rid.json")
+                                },
+                                onDownloadModel = {
+                                    val rid = uiState.latestReport?.runId ?: uiState.activeRunId ?: "latest"
+                                    exportModelLauncher.launch("model_$rid.json")
+                                },
                                 onOpenAiAudit = vm::openAiAuditSheet,
                             )
                             AppDestination.NOTEBOOKS -> ResearchScreen(

@@ -16,14 +16,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,6 +39,8 @@ import com.example.ui.theme.LocalStatusColors
 @Composable
 fun ResultsScreen(
     uiState: TrainingUiState,
+    onExportReport: () -> Unit,
+    onDownloadModel: () -> Unit,
     onOpenAiAudit: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -46,19 +49,29 @@ fun ResultsScreen(
 
     if (rep == null) {
         Column(
-            modifier = modifier.fillMaxSize().padding(24.dp),
+            modifier = modifier.fillMaxSize().padding(28.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("No evaluation report yet", style = MaterialTheme.typography.titleMedium)
+            Icon(
+                Icons.Rounded.Science,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp),
+            )
+            Spacer(Modifier.height(10.dp))
+            Text("No real evaluation report loaded yet", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(6.dp))
             Text(
-                "Launch a training or synthetic verification run on the Train tab to inspect survival metrics.",
+                "Connect your FastAPI backend, upload a dataset, and complete a training run (or tap a completed run in Train) to inspect real survival metrics.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         return
     }
+
+    fun fmt(v: Double?, digits: Int = 3): String = if (v == null) "n/a" else "%.${digits}f".format(v)
 
     Column(
         modifier = modifier
@@ -67,24 +80,24 @@ fun ResultsScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (rep.isSyntheticPreview) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = statusColors.warningBg,
-                modifier = Modifier.fillMaxWidth(),
+        // Artifact Download Controls
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onExportReport,
+                modifier = Modifier.weight(1f).testTag("export_report_button"),
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = statusColors.warningFg, modifier = Modifier.size(18.dp))
-                    Text(
-                        "Synthetic preview metrics shown for UI/methodology verification. Connect the FastAPI backend for real cohort runs.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = statusColors.warningFg,
-                    )
-                }
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Save Report")
+            }
+            OutlinedButton(
+                onClick = onDownloadModel,
+                enabled = uiState.backendOnline,
+                modifier = Modifier.weight(1f).testTag("download_model_button"),
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Save Model")
             }
         }
 
@@ -97,33 +110,39 @@ fun ResultsScreen(
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Cohort Separation Audit", style = MaterialTheme.typography.titleMedium)
-                    StatusBadge("Overlap: ${rep.patientOverlapVerified}", statusColors.completedBg, statusColors.completedFg)
+                    Text("Run ${rep.runId} • Engine ${rep.engineVersion}", style = MaterialTheme.typography.titleMedium)
+                    StatusBadge(
+                        text = "Overlap: ${rep.patientOverlapVerified}",
+                        bg = if (rep.patientOverlapVerified == 0) statusColors.completedBg else statusColors.errorBg,
+                        fg = if (rep.patientOverlapVerified == 0) statusColors.completedFg else statusColors.errorFg,
+                    )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    MetricTile("Patients", rep.uniquePatients.toString(), Modifier.weight(1f))
-                    MetricTile("Rows", rep.totalRows.toString(), Modifier.weight(1f))
-                    MetricTile("Landmarks", rep.landmarkCount.toString(), Modifier.weight(1f))
+                    MetricTile("Unique Pts", "${rep.uniquePatients}", Modifier.weight(1f))
+                    MetricTile("Rows", "${rep.totalRows}", Modifier.weight(1f))
+                    MetricTile("Landmarks", "${rep.landmarkCount}", Modifier.weight(1f))
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    MetricTile("Events", rep.progressionEvents.toString(), Modifier.weight(1f))
-                    MetricTile("Censored", rep.censoredRows.toString(), Modifier.weight(1f))
-                    MetricTile("ECG Cols", rep.preservedEcgCount.toString(), Modifier.weight(1f))
+                    MetricTile("Events", "${rep.progressionEvents}", Modifier.weight(1f))
+                    MetricTile("Censored", "${rep.censoredRows}", Modifier.weight(1f))
+                    MetricTile("ECG Cols", "${rep.preservedEcgCount}", Modifier.weight(1f))
                 }
                 Text(
-                    text = "Split: ${rep.splitStrategy} • Seed: ${rep.randomSeed} • SHA: ${rep.datasetSha256.take(12)}…",
+                    text = "Split: ${rep.splitStrategy} (${rep.splitFingerprint}) • Train pts=${rep.trainPatients} / Test pts=${rep.testPatients} • Seed=${rep.randomSeed}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = rep.biomarkerNote,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Dataset SHA: ${rep.datasetSha256.take(16)}… • Runtime: ${"%.2f".format(rep.durationSeconds)}s • Best: ${rep.bestModel}",
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                rep.splitWarning?.let { Text("SPLIT WARN: $it", style = MaterialTheme.typography.bodySmall, color = statusColors.warningFg) }
+                rep.temporalLeakageWarning?.let { Text("TEMPORAL WARN: $it", style = MaterialTheme.typography.bodySmall, color = statusColors.errorFg) }
             }
         }
 
-        // Model Leaderboard
+        // Model Leaderboard (BOTH row/landmark and patient-deduplicated metrics + 95% CI + KM baseline!)
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -131,30 +150,31 @@ fun ResultsScreen(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Censoring-Aware Survival Metrics", style = MaterialTheme.typography.titleMedium)
+                Text("Trained Survival Model Evaluation", style = MaterialTheme.typography.titleMedium)
                 rep.modelMetrics.forEachIndexed { idx, row ->
                     if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(row.modelName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("Harrell C ${"%.3f".format(row.harrellC)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text("Patient C=${fmt(row.patientLevelC)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
+                        Text("Backend: ${row.backend}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            text = "IPCW C=${"%.3f".format(row.ipcwC)} • td-AUC@180=${"%.3f".format(row.tdAuc180)} • Brier@180=${"%.3f".format(row.ipcwBrier180)} • IBS=${"%.3f".format(row.ibs)}",
+                            "CV C=${fmt(row.cvHarrellC)} (pt=${fmt(row.cvPatientC)}) • Test Row C=${fmt(row.harrellC)} • 95% CI=[${fmt(row.ci95Low)}, ${fmt(row.ci95High)}]",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        Text(
+                            "IPCW C=${fmt(row.ipcwC)} • td-AUC@${row.evalHorizonDays}=${fmt(row.tdAuc)} • Brier=${fmt(row.ipcwBrier)} • IBS=${fmt(row.ibs)} (KM=${fmt(row.kmBaselineIbs)}, Skill=${fmt(row.brierSkillVsKm)})",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Text(
-                            text = "Calibration: ${row.calibrationStatus}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text("Calibration: ${row.calibrationStatus}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
 
-        // Survival Tertile Chart
+        // Real Kaplan-Meier Tertile Curves
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
@@ -162,13 +182,13 @@ fun ResultsScreen(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Predicted PFS Risk-Tertile Curves", style = MaterialTheme.typography.titleMedium)
+                Text("Observed KM PFS by Predicted Risk Tertile", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Common horizons: ${rep.horizonsDays.joinToString(", ")} days",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                SurvivalTertileChart()
+                SurvivalTertileChart(curves = rep.survivalCurves)
             }
         }
 
@@ -192,18 +212,20 @@ fun ResultsScreen(
                 rep.phViolations.forEach { v ->
                     Text("• ${v.feature}: p = ${"%.4f".format(v.pValue)}", style = MaterialTheme.typography.labelSmall)
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 4.dp))
-                Text("Subgroup C-index", style = MaterialTheme.typography.labelLarge)
-                rep.subgroupMetrics.forEach { sg ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${sg.group} = ${sg.stratum} (n=${sg.nRows})", style = MaterialTheme.typography.bodySmall)
-                        Text("C=${"%.3f".format(sg.cIndex)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                if (rep.subgroupMetrics.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 4.dp))
+                    Text("Subgroup C-index", style = MaterialTheme.typography.labelLarge)
+                    rep.subgroupMetrics.forEach { sg ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${sg.group} = ${sg.stratum} (n=${sg.nRows})", style = MaterialTheme.typography.bodySmall)
+                            Text("C=${"%.3f".format(sg.cIndex)}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
                 OutlinedButton(
                     onClick = {
                         onOpenAiAudit(
-                            "Interpret these survival results, PH violations (${rep.phViolations.joinToString { "${it.feature} p=${it.pValue}" }}), and subgroup C-index differences. Recommend concrete modeling & calibration improvements.",
+                            "Interpret our trained survival results (${rep.bestModel}, PH status=${rep.phStatus}), bootstrap CIs, Brier skill vs KM baseline, and subgroup concordance differences.",
                         )
                     },
                     modifier = Modifier.fillMaxWidth().testTag("results_ai_audit_button"),

@@ -68,6 +68,8 @@ class JupyterRemoteClient(
     private val sessionId = UUID.randomUUID().toString()
     private val pendingOutputs = ConcurrentHashMap<String, MutableList<NotebookOutputItem>>()
     private val pendingDeferreds = ConcurrentHashMap<String, CompletableDeferred<KernelExecutionResult>>()
+    private val pendingReplies = ConcurrentHashMap<String, Pair<Int, Boolean>>()
+    private val pendingIdle: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val localHosts = setOf("localhost", "127.0.0.1", "::1", "10.0.2.2")
 
@@ -151,6 +153,8 @@ class JupyterRemoteClient(
         if (!sent) {
             pendingOutputs.remove(msgId)
             pendingDeferreds.remove(msgId)
+            pendingReplies.remove(msgId)
+            pendingIdle.remove(msgId)
             return KernelExecutionResult(
                 nextExecutionCount,
                 listOf(errorItem("WebSocketError", "Failed to send execute_request frame.")),
@@ -165,6 +169,8 @@ class JupyterRemoteClient(
         } catch (_: Exception) {
             pendingOutputs.remove(msgId)
             pendingDeferreds.remove(msgId)
+            pendingReplies.remove(msgId)
+            pendingIdle.remove(msgId)
             KernelExecutionResult(
                 nextExecutionCount,
                 listOf(errorItem("TimeoutError", "Remote Jupyter kernel timed out after ${timeoutMs / 1000}s.")),
@@ -208,6 +214,8 @@ class JupyterRemoteClient(
         pendingDeferreds.values.forEach { it.cancel() }
         pendingDeferreds.clear()
         pendingOutputs.clear()
+        pendingReplies.clear()
+        pendingIdle.clear()
         if (cfg != null && kid.isNotBlank()) {
             deleteKernelQuietly(cfg.baseUrl, kid, cfg.token)
         }
@@ -282,6 +290,10 @@ class JupyterRemoteClient(
             "status" -> {
                 val execState = content.optString("execution_state", "unknown")
                 _state.value = _state.value.copy(kernelState = execState)
+                if (execState == "idle" && parentMsgId.isNotBlank()) {
+                    pendingIdle.add(parentMsgId)
+                    maybeFinishExecution(parentMsgId)
+                }
             }
             "stream" -> {
                 val name = content.optString("name", "stdout")
@@ -322,15 +334,26 @@ class JupyterRemoteClient(
                 )
             }
             "execute_reply" -> {
-                val deferred = pendingDeferreds.remove(parentMsgId) ?: return
-                val outputs = pendingOutputs.remove(parentMsgId)?.toList().orEmpty()
                 val status = content.optString("status", "ok")
                 val execCount = content.optInt("execution_count", 0)
-                deferred.complete(
-                    KernelExecutionResult(execCount, outputs, status == "ok", "jupyter-remote"),
-                )
+                if (parentMsgId.isNotBlank()) {
+                    pendingReplies[parentMsgId] = execCount to (status == "ok")
+                    maybeFinishExecution(parentMsgId)
+                }
             }
         }
+    }
+
+    private fun maybeFinishExecution(parentMsgId: String) {
+        val reply = pendingReplies[parentMsgId] ?: return
+        if (!pendingIdle.contains(parentMsgId)) return
+        val deferred = pendingDeferreds.remove(parentMsgId) ?: return
+        pendingReplies.remove(parentMsgId)
+        pendingIdle.remove(parentMsgId)
+        val outputs = pendingOutputs.remove(parentMsgId)?.toList().orEmpty()
+        deferred.complete(
+            KernelExecutionResult(reply.first, outputs, reply.second, "jupyter-remote"),
+        )
     }
 
     companion object {

@@ -1,17 +1,17 @@
 """Google Colab / Kaggle Hardened Backend Launcher.
 
-Upload novartis_ml_engine.py and server.py into the same folder, then run:
-    !pip -q install fastapi uvicorn python-multipart xgboost scikit-learn pandas numpy scipy reportlab joblib lifelines
-    !pip -q install scikit-survival || true  # Optional GPL-3.0; benchmark verification only
+Upload novartis_ml_engine.py, server.py, and requirements.txt into the same folder, then run:
+    !pip -q install -r requirements.txt
 
 SECURITY NOTES:
 - Uses PINNED cloudflared release 2026.12.2 and verifies official SHA-256 checksums
   for the detected CPU architecture (x86_64 or aarch64) before executing.
 - Never trusts a preinstalled cloudflared binary blindly unless its SHA-256 matches
   the pinned official checksum.
-- Binds uvicorn strictly to 127.0.0.1:8000 so only the tunnel reaches it.
-- Do NOT upload identifiable patient PHI/PII to public quick tunnels or shared
-  notebooks without explicit institutional security approval.
+- Binds uvicorn strictly to 127.0.0.1:8000 and sets NOVARTIS_TRUSTED_PROXIES=127.0.0.1,::1.
+- Avoids writing raw API tokens into saved notebook cell outputs by default.
+  Set NOVARTIS_PRINT_TOKEN=1 temporarily when first pairing a device, then clear cell output.
+- Do NOT upload identifiable patient PHI/PII to public quick tunnels or shared notebooks.
 """
 
 import hashlib
@@ -28,7 +28,6 @@ from typing import Dict, Optional, Tuple
 
 CLOUDFLARED_VERSION = os.environ.get("CLOUDFLARED_VERSION", "2026.12.2").strip()
 
-# Official SHA-256 checksums from cloudflare/cloudflared release 2026.12.2 (tag 73fc76d)
 OFFICIAL_CHECKSUMS_2026_12_2: Dict[str, Tuple[str, str]] = {
     "amd64": (
         "cloudflared-linux-amd64",
@@ -124,6 +123,7 @@ def main() -> None:
     env = os.environ.copy()
     env["NOVARTIS_WORKSPACE"] = workspace
     env["NOVARTIS_API_TOKEN"] = token
+    env["NOVARTIS_TRUSTED_PROXIES"] = "127.0.0.1,::1"
 
     cf_bin = resolve_verified_cloudflared("./cloudflared")
 
@@ -152,8 +152,11 @@ def main() -> None:
         print("NOVARTIS ML TRAINING MANAGER BACKEND READY")
         print(f"cloudflared: {CLOUDFLARED_VERSION} (SHA-256 verified)")
         print("Server URL :", public_url or "(check tunnel logs)")
-        print("API Token  :", token)
-        print("Reminder   : Do not send real PHI over free quick tunnels.")
+        if os.environ.get("NOVARTIS_PRINT_TOKEN") == "1":
+            print("API Token  :", token, "  [CLEAR OUTPUT AFTER COPYING]")
+        else:
+            print("API Token  : [HIDDEN — set NOVARTIS_API_TOKEN in Secrets or NOVARTIS_PRINT_TOKEN=1 once]")
+        print("Reminder   : Do NOT send identifiable clinical PHI over public quick tunnels.")
         print("================================================")
 
         uvicorn_proc.wait()

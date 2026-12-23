@@ -9,20 +9,20 @@ import com.example.data.BackendCredentials
 import com.example.data.ClinicalAiAdvisor
 import com.example.data.ClinicalCsvPreview
 import com.example.data.DatasetLocalInspector
+import com.example.data.DatasetValidationSummary
 import com.example.data.ExperimentReport
+import com.example.data.HealthResponse
 import com.example.data.JupyterConnectionState
 import com.example.data.JupyterConnectionStatus
 import com.example.data.JupyterRemoteClient
 import com.example.data.JupyterServerConfig
 import com.example.data.KeystoreCredentialStore
-import com.example.data.ModelMetricRow
 import com.example.data.NotebookCell
 import com.example.data.NotebookCellType
 import com.example.data.NotebookEngine
 import com.example.data.NovartisApiClient
-import com.example.data.PhViolation
 import com.example.data.RemoteDataset
-import com.example.data.SubgroupMetricRow
+import com.example.data.RunStatusResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -43,10 +44,14 @@ enum class AppDestination { TRAIN, DATASET, RESULTS, NOTEBOOKS, BACKEND }
 
 enum class RunPhase(val label: String) {
     IDLE("Ready"),
+    QUEUED("Queued"),
     RUNNING("Training"),
     PAUSED("Paused"),
+    CANCELLING("Cancelling"),
     COMPLETED("Completed"),
-    STOPPED("Stopped"),
+    CANCELLED("Cancelled"),
+    FAILED("Failed"),
+    INTERRUPTED("Interrupted"),
 }
 
 sealed interface AiAuditUiState {
@@ -61,11 +66,15 @@ data class TrainingUiState(
     val destination: AppDestination = AppDestination.TRAIN,
     val creds: BackendCredentials = BackendCredentials(),
     val backendOnline: Boolean = false,
-    val backendStatusText: String = "Not connected",
+    val backendHealth: HealthResponse? = null,
+    val backendStatusText: String = "Not connected — configure FastAPI backend to train",
     val backendBusy: Boolean = false,
     val remoteDatasets: List<RemoteDataset> = emptyList(),
-    val selectedDataset: String = "synthetic_pfs_landmark.csv",
+    val selectedDataset: String = "",
+    val overwriteExistingDataset: Boolean = false,
     val localCsvPreview: ClinicalCsvPreview? = null,
+    val serverValidation: DatasetValidationSummary? = null,
+    val validatingRemote: Boolean = false,
     val uploadProgressBytes: Long = 0L,
     val uploading: Boolean = false,
     val cvFolds: Int = 5,
@@ -75,9 +84,10 @@ data class TrainingUiState(
     val runPhase: RunPhase = RunPhase.IDLE,
     val runProgress: Float = 0f,
     val activeRunId: String? = null,
+    val runError: String? = null,
+    val runHistory: List<RunStatusResponse> = emptyList(),
     val statusLog: List<String> = listOf(
-        "Initialized Novartis ML Research Control Plane.",
-        "Patient-grouped CV enforcement active (USUBJID).",
+        "Novartis ML Control Plane ready (real backend execution only — zero simulated scores).",
     ),
     val latestReport: ExperimentReport? = null,
     val notebooks: List<String> = emptyList(),
@@ -101,9 +111,8 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
     val uiState: StateFlow<TrainingUiState> = _uiState.asStateFlow()
     val jupyterState: StateFlow<JupyterConnectionState> = jupyterClient.state
 
-    private var runJob: Job? = null
+    private var pollJob: Job? = null
     private var aiJob: Job? = null
-    private var isPaused = false
 
     init {
         val loaded = credStore.load()
@@ -126,7 +135,7 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
                 notebooks = listLocalNotebooks(),
                 activeNotebookName = initialName,
                 activeNotebookJson = initialJson,
-                latestReport = buildSyntheticReferenceReport(),
+                latestReport = null, // Never seed fabricated reports
             )
         }
     }
@@ -139,12 +148,14 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(toastMessage = null) }
     }
 
+    fun setOverwriteExistingDataset(enabled: Boolean) {
+        _uiState.update { it.copy(overwriteExistingDataset = enabled) }
+    }
+
     fun saveBackendCredentials(serverUrl: String, apiToken: String, allowLocalhostHttp: Boolean) {
         val validation = apiClient.validateBaseUrl(serverUrl, allowLocalhostHttp)
         if (validation.isFailure) {
-            _uiState.update {
-                it.copy(toastMessage = validation.exceptionOrNull()?.message ?: "Invalid URL")
-            }
+            _uiState.update { it.copy(toastMessage = validation.exceptionOrNull()?.message ?: "Invalid URL") }
             return
         }
         val clean = BackendCredentials(validation.getOrThrow(), apiToken.trim(), allowLocalhostHttp)
@@ -156,7 +167,7 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
                     toastMessage = "Saved securely",
                 )
             }
-            appendLog("Saved backend endpoint (${clean.serverUrl}) with Keystore AES-256-GCM token.")
+            appendLog("Saved backend URL (${clean.serverUrl}) with Keystore AES-256-GCM token.")
         }.onFailure { err ->
             _uiState.update { it.copy(toastMessage = err.message ?: "Keystore save failed") }
         }
@@ -164,10 +175,12 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearBackendToken() {
         credStore.clearToken()
+        pollJob?.cancel()
         _uiState.update {
             it.copy(
                 creds = it.creds.copy(apiToken = ""),
                 backendOnline = false,
+                backendHealth = null,
                 backendStatusText = "Token cleared",
                 toastMessage = "API token removed from Keystore",
             )
@@ -187,27 +200,52 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
             if (health.isSuccess) {
                 val h = health.getOrThrow()
                 val datasets = apiClient.listDatasets(creds).getOrDefault(emptyList())
+                val runs = apiClient.listRuns(creds).getOrDefault(emptyList())
+                val currentSel = _uiState.value.selectedDataset
+                val nextSel = if (currentSel.isNotBlank() && datasets.any { it.filename == currentSel }) {
+                    currentSel
+                } else {
+                    datasets.firstOrNull()?.filename.orEmpty()
+                }
                 _uiState.update {
                     it.copy(
                         backendBusy = false,
                         backendOnline = true,
-                        backendStatusText = "Online • ${h.service} v${h.version}",
+                        backendHealth = h,
+                        backendStatusText = "Online • ${h.service} v${h.version} (engine ${h.engineVersion})",
                         remoteDatasets = datasets,
+                        runHistory = runs,
+                        selectedDataset = nextSel,
                         toastMessage = "Connected to backend",
                     )
                 }
-                appendLog("Backend health OK (${h.service} v${h.version}). Remote datasets: ${datasets.size}.")
+                appendLog(
+                    "Connected: ${h.service} v${h.version} | lifelines=${h.lifelinesAvailable} | xgboost=${h.xgboostAvailable} | datasets=${datasets.size} | runs=${runs.size}.",
+                )
             } else {
                 val msg = health.exceptionOrNull()?.message ?: "Connection failed"
                 _uiState.update {
                     it.copy(
                         backendBusy = false,
                         backendOnline = false,
+                        backendHealth = null,
                         backendStatusText = "Offline • $msg",
                         toastMessage = msg,
                     )
                 }
-                appendLog("Backend health check failed: $msg")
+                appendLog("Health check failed: $msg")
+            }
+        }
+    }
+
+    fun refreshRuns() {
+        val creds = _uiState.value.creds
+        if (!_uiState.value.backendOnline) return
+        viewModelScope.launch {
+            apiClient.listRuns(creds).onSuccess { runs ->
+                _uiState.update { it.copy(runHistory = runs) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = "Failed to refresh runs: ${err.message}") }
             }
         }
     }
@@ -222,7 +260,6 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
                 _uiState.update {
                     it.copy(
                         localCsvPreview = preview,
-                        selectedDataset = filename,
                         toastMessage = "Inspected ${preview.previewedRowCount} rows locally",
                     )
                 }
@@ -237,42 +274,71 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             if (uploadAfterPreview) {
-                val creds = _uiState.value.creds
-                if (!_uiState.value.backendOnline || creds.serverUrl.isBlank()) {
-                    _uiState.update { it.copy(toastMessage = "Preview ready locally. Connect backend to upload.") }
+                val s = _uiState.value
+                if (!s.backendOnline || s.creds.serverUrl.isBlank()) {
+                    _uiState.update { it.copy(toastMessage = "Connect the FastAPI backend before uploading.") }
                     return@launch
                 }
                 _uiState.update { it.copy(uploading = true, uploadProgressBytes = 0L) }
                 val res = apiClient.uploadDataset(
-                    creds = creds,
+                    creds = s.creds,
                     contentResolver = resolver,
                     uri = uri,
                     filename = filename,
+                    overwrite = s.overwriteExistingDataset,
                     onProgress = { bytes -> _uiState.update { it.copy(uploadProgressBytes = bytes) } },
                 )
                 res.onSuccess { up ->
-                    val refreshed = apiClient.listDatasets(creds).getOrDefault(_uiState.value.remoteDatasets)
+                    val refreshed = apiClient.listDatasets(s.creds).getOrDefault(s.remoteDatasets)
                     _uiState.update {
                         it.copy(
                             uploading = false,
                             remoteDatasets = refreshed,
                             selectedDataset = up.filename,
-                            toastMessage = "Uploaded ${up.filename} (SHA verified)",
+                            serverValidation = null,
+                            toastMessage = "Uploaded ${up.filename} (v${up.version})",
                         )
                     }
-                    appendLog("Uploaded ${up.filename} (${up.sizeBytes} bytes, sha256=${up.sha256.take(12)}…).")
+                    appendLog("Uploaded ${up.filename} v${up.version} (${up.sizeBytes} bytes, sha256=${up.sha256.take(12)}…).")
+                    validateRemoteDataset(up.filename)
                 }.onFailure { err ->
-                    _uiState.update {
-                        it.copy(uploading = false, toastMessage = "Upload failed: ${err.message}")
-                    }
+                    _uiState.update { it.copy(uploading = false, toastMessage = err.message ?: "Upload failed") }
                     appendLog("Upload error: ${err.message}")
                 }
             }
         }
     }
 
+    fun validateRemoteDataset(filename: String = _uiState.value.selectedDataset) {
+        val creds = _uiState.value.creds
+        if (!_uiState.value.backendOnline || filename.isBlank()) {
+            _uiState.update { it.copy(toastMessage = "Connect backend and select an uploaded dataset.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(validatingRemote = true) }
+            apiClient.validateDataset(creds, filename).onSuccess { summary ->
+                _uiState.update {
+                    it.copy(
+                        validatingRemote = false,
+                        serverValidation = summary,
+                        toastMessage = if (summary.valid) "Backend validation passed" else "Validation found errors",
+                    )
+                }
+                appendLog(
+                    "Backend validation '$filename': valid=${summary.valid}, rows=${summary.rowCount}, " +
+                        "patients=${summary.uniquePatients}, events=${summary.progressionEvents}, split=${summary.splitResolution}.",
+                )
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(validatingRemote = false, toastMessage = "Validation error: ${err.message}")
+                }
+            }
+        }
+    }
+
     fun selectDataset(name: String) {
-        _uiState.update { it.copy(selectedDataset = name) }
+        _uiState.update { it.copy(selectedDataset = name, serverValidation = null) }
     }
 
     fun updateCvFolds(folds: Int) {
@@ -296,95 +362,207 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Submits a GENUINE survival training job to the FastAPI backend and polls real progress/logs.
+     * Zero simulated progress loops and zero synthetic fallback scores.
+     */
     fun startTraining() {
         val state = _uiState.value
-        if (state.runPhase == RunPhase.RUNNING) return
+        if (!state.backendOnline || state.creds.serverUrl.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    runError = "Backend offline. Connect to a secured FastAPI backend in the Backend tab before training.",
+                    toastMessage = "Connect backend to start real training",
+                )
+            }
+            appendLog("Blocked startTraining(): backend is offline (simulated fallback disabled).")
+            return
+        }
+        if (state.selectedDataset.isBlank()) {
+            _uiState.update { it.copy(toastMessage = "Upload and select a cohort dataset first.") }
+            return
+        }
+        if (state.runPhase == RunPhase.RUNNING || state.runPhase == RunPhase.QUEUED) return
+
         val horizons = state.horizonDaysText
             .split(',')
             .mapNotNull { it.trim().toIntOrNull() }
             .filter { it > 0 }
             .ifEmpty { listOf(90, 180, 365) }
 
-        isPaused = false
-        runJob?.cancel()
-        runJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(runPhase = RunPhase.RUNNING, runProgress = 0.05f, activeRunId = "run-${state.seed}")
-            }
-            if (state.backendOnline && state.creds.serverUrl.isNotBlank()) {
-                appendLog("Submitting run to FastAPI backend for ${state.selectedDataset}…")
-                val remote = apiClient.startTrainingRun(
-                    creds = state.creds,
-                    datasetName = state.selectedDataset,
-                    cvFolds = state.cvFolds,
-                    horizons = horizons,
-                    models = state.selectedModels.toList(),
-                    seed = state.seed,
-                )
-                if (remote.isSuccess) {
-                    val rid = remote.getOrThrow()
-                    _uiState.update { it.copy(activeRunId = rid, runProgress = 0.25f) }
-                    appendLog("Backend accepted run_id=$rid (CV=${state.cvFolds}, seed=${state.seed}).")
-                } else {
-                    appendLog("Backend rejected run: ${remote.exceptionOrNull()?.message}. Running synthetic dry-run.")
-                }
-            } else {
-                appendLog("Backend offline — executing local synthetic dry-run verification (no real PHI).")
-            }
-
-            val stages = listOf(
-                0.20f to "Stage 1/5: Verifying USUBJID separation & split column integrity (0 overlap).",
-                0.40f to "Stage 2/5: Excluding outcomes/metadata; preserving PD_L1, QTcF & ECG landmarks.",
-                0.60f to "Stage 3/5: Fitting in-fold imputers/scalers across ${state.cvFolds} grouped folds.",
-                0.80f to "Stage 4/5: Evaluating IPCW C-index, O(N log N) td-AUC, Brier & IBS.",
-                1.00f to "Stage 5/5: Running Schoenfeld PH diagnostics & subgroup C-index checks.",
-            )
-            for ((pct, msg) in stages) {
-                while (isPaused) delay(200)
-                delay(420)
-                _uiState.update { it.copy(runProgress = pct) }
-                appendLog(msg)
-            }
-            val report = buildSyntheticReferenceReport(
-                seed = state.seed,
-                horizons = horizons,
+        pollJob?.cancel()
+        viewModelScope.launch {
+            _uiState.update { it.copy(runPhase = RunPhase.QUEUED, runProgress = 0f, runError = null) }
+            val startRes = apiClient.startTrainingRun(
+                creds = state.creds,
                 datasetName = state.selectedDataset,
-                selectedModels = state.selectedModels,
+                cvFolds = state.cvFolds,
+                horizons = horizons,
+                models = state.selectedModels.toList(),
+                seed = state.seed,
             )
-            _uiState.update {
-                it.copy(
-                    runPhase = RunPhase.COMPLETED,
-                    runProgress = 1f,
-                    latestReport = report,
-                    toastMessage = "Verification run complete",
-                )
+            startRes.onSuccess { initial ->
+                _uiState.update {
+                    it.copy(
+                        activeRunId = initial.runId,
+                        runPhase = mapBackendStatus(initial.status),
+                        runProgress = initial.progress,
+                        toastMessage = "Submitted real job ${initial.runId}",
+                    )
+                }
+                appendLog("Submitted backend job ${initial.runId} for '${state.selectedDataset}'.")
+                beginPollingRun(initial.runId)
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to submit training job"
+                _uiState.update {
+                    it.copy(runPhase = RunPhase.FAILED, runError = msg, toastMessage = msg)
+                }
+                appendLog("Job submission failed: $msg")
+            }
+        }
+    }
+
+    private fun beginPollingRun(runId: String) {
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            while (true) {
+                val creds = _uiState.value.creds
+                val statusRes = apiClient.getRunStatus(creds, runId)
+                if (statusRes.isFailure) {
+                    val msg = statusRes.exceptionOrNull()?.message ?: "Polling error"
+                    appendLog("Polling warning for $runId: $msg")
+                    delay(2000)
+                    continue
+                }
+                val st = statusRes.getOrThrow()
+                val phase = mapBackendStatus(st.status)
+                val logsRes = apiClient.getRunLogs(creds, runId)
+                val formattedLogs = logsRes.getOrNull()
+                    ?.reversed()
+                    ?.map { "[${it.level}] ${it.message}" }
+
+                _uiState.update { s ->
+                    s.copy(
+                        runPhase = phase,
+                        runProgress = st.progress,
+                        runError = st.error,
+                        statusLog = formattedLogs ?: s.statusLog,
+                    )
+                }
+
+                if (phase == RunPhase.COMPLETED && st.hasReport) {
+                    loadRunReport(runId)
+                    refreshRuns()
+                    _uiState.update { it.copy(toastMessage = "Training completed — real report loaded") }
+                    break
+                }
+                if (phase in setOf(RunPhase.FAILED, RunPhase.CANCELLED, RunPhase.INTERRUPTED)) {
+                    refreshRuns()
+                    _uiState.update {
+                        it.copy(toastMessage = st.error ?: "Run ended with status ${st.status}")
+                    }
+                    break
+                }
+                delay(1200)
+            }
+        }
+    }
+
+    fun loadRunReport(runId: String) {
+        val creds = _uiState.value.creds
+        if (!_uiState.value.backendOnline) return
+        viewModelScope.launch {
+            apiClient.fetchReport(creds, runId).onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        latestReport = report,
+                        activeRunId = report.runId,
+                        toastMessage = "Loaded report ${report.runId}",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = "Report fetch failed: ${err.message}") }
             }
         }
     }
 
     fun togglePauseTraining() {
-        val phase = _uiState.value.runPhase
-        if (phase == RunPhase.RUNNING) {
-            isPaused = true
-            _uiState.update { it.copy(runPhase = RunPhase.PAUSED) }
-            appendLog("Training paused.")
-        } else if (phase == RunPhase.PAUSED) {
-            isPaused = false
-            _uiState.update { it.copy(runPhase = RunPhase.RUNNING) }
-            appendLog("Training resumed.")
+        val s = _uiState.value
+        val rid = s.activeRunId ?: return
+        val action = when (s.runPhase) {
+            RunPhase.RUNNING, RunPhase.QUEUED -> "pause"
+            RunPhase.PAUSED -> "resume"
+            else -> return
+        }
+        viewModelScope.launch {
+            apiClient.controlRun(s.creds, rid, action).onSuccess { st ->
+                _uiState.update { it.copy(runPhase = mapBackendStatus(st.status)) }
+                appendLog("Requested backend $action on $rid.")
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = err.message ?: "$action failed") }
+            }
         }
     }
 
     fun stopTraining() {
-        runJob?.cancel()
-        isPaused = false
-        _uiState.update {
-            it.copy(runPhase = RunPhase.STOPPED, toastMessage = "Run stopped")
+        val s = _uiState.value
+        val rid = s.activeRunId ?: return
+        viewModelScope.launch {
+            apiClient.controlRun(s.creds, rid, "cancel").onSuccess { st ->
+                _uiState.update { it.copy(runPhase = mapBackendStatus(st.status), toastMessage = "Cancellation sent") }
+                appendLog("Requested cancellation on $rid.")
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = err.message ?: "Cancel failed") }
+            }
         }
-        appendLog("Training run stopped by researcher.")
     }
 
-    // --- Research Notebooks (confined to filesDir/research_notebooks) ---
+    fun downloadReportToSaf(uri: Uri) {
+        val raw = _uiState.value.latestReport?.rawJson
+        if (raw.isNullOrBlank()) {
+            _uiState.update { it.copy(toastMessage = "No real report loaded to export.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                    it.write(raw.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(toastMessage = "Saved training report JSON") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = "Report save failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun downloadModelToSaf(uri: Uri) {
+        val s = _uiState.value
+        val rid = s.latestReport?.runId ?: s.activeRunId
+        if (!s.backendOnline || rid.isNullOrBlank()) {
+            _uiState.update { it.copy(toastMessage = "Connect backend with a completed run to download model.") }
+            return
+        }
+        viewModelScope.launch {
+            apiClient.fetchModelJson(s.creds, rid).onSuccess { json ->
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
+                            it.write(json.toByteArray(Charsets.UTF_8))
+                        }
+                    }.onSuccess {
+                        _uiState.update { it.copy(toastMessage = "Saved model artifact model_$rid.json") }
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(toastMessage = "Model save failed: ${err.message}") }
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(toastMessage = "Model download failed: ${err.message}") }
+            }
+        }
+    }
+
+    // --- Research Notebooks (confined to filesDir/research_notebooks, 10 MiB import cap) ---
 
     fun createAuditNotebook() {
         val stamp = SimpleDateFormat("MMdd_HHmm", Locale.US).format(Date())
@@ -408,18 +586,21 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importNotebookFromUri(uri: Uri, displayName: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val content = runCatching {
-                getApplication<Application>().contentResolver.openInputStream(uri)?.use {
-                    it.bufferedReader(Charsets.UTF_8).readText()
+            val bytesResult = runCatching {
+                val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?: error("Unable to open notebook stream.")
+                input.use { readBoundedBytes(it, MAX_NOTEBOOK_BYTES) }
+            }
+            if (bytesResult.isFailure) {
+                _uiState.update {
+                    it.copy(toastMessage = bytesResult.exceptionOrNull()?.message ?: "Failed to read .ipynb")
                 }
-            }.getOrNull()
-            if (content.isNullOrBlank()) {
-                _uiState.update { it.copy(toastMessage = "Failed to read .ipynb file") }
                 return@launch
             }
+            val content = String(bytesResult.getOrThrow(), Charsets.UTF_8)
             val parsed = NotebookEngine.parse(content)
             if (parsed.isFailure) {
-                _uiState.update { it.copy(toastMessage = "Invalid .ipynb JSON") }
+                _uiState.update { it.copy(toastMessage = "Invalid .ipynb JSON structure") }
                 return@launch
             }
             val safeName = sanitizeNotebookFilename(displayName)
@@ -493,9 +674,7 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun interruptRemoteJupyter() {
-        viewModelScope.launch {
-            jupyterClient.interruptKernel()
-        }
+        viewModelScope.launch { jupyterClient.interruptKernel() }
     }
 
     fun runNotebookCell(cell: NotebookCell) {
@@ -537,15 +716,8 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
     // --- High-Thinking Clinical ML Advisor (gemini-4-carbon, ThinkingLevel.HIGH, no maxOutputTokens) ---
 
     fun openAiAuditSheet(initialPrompt: String? = null) {
-        _uiState.update {
-            it.copy(
-                showAiSheet = true,
-                aiQueryDraft = initialPrompt ?: it.aiQueryDraft,
-            )
-        }
-        if (!initialPrompt.isNullOrBlank()) {
-            runHighThinkingAudit(initialPrompt)
-        }
+        _uiState.update { it.copy(showAiSheet = true, aiQueryDraft = initialPrompt ?: it.aiQueryDraft) }
+        if (!initialPrompt.isNullOrBlank()) runHighThinkingAudit(initialPrompt)
     }
 
     fun closeAiAuditSheet() {
@@ -559,9 +731,7 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
     fun runHighThinkingAudit(promptOverride: String? = null) {
         val query = (promptOverride ?: _uiState.value.aiQueryDraft).trim()
         if (query.isEmpty()) return
-        val contextSummary = buildDeidentifiedContextForAi()
-        val fullPrompt = "$contextSummary\n\nResearcher Question:\n$query"
-
+        val fullPrompt = "${buildDeidentifiedContextForAi()}\n\nResearcher Question:\n$query"
         aiJob?.cancel()
         aiJob = viewModelScope.launch {
             _uiState.update { it.copy(aiState = AiAuditUiState.Thinking, aiQueryDraft = query) }
@@ -583,7 +753,7 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
                 _uiState.update {
                     it.copy(
                         aiState = AiAuditUiState.Error(
-                            e.localizedMessage ?: "Audit request failed. Ensure Firebase App Check is configured.",
+                            e.localizedMessage ?: "Audit failed. Verify Firebase App Check configuration.",
                         ),
                     )
                 }
@@ -598,37 +768,54 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun buildDeidentifiedContextForAi(): String {
         val s = _uiState.value
-        val preview = s.localCsvPreview
+        val valSum = s.serverValidation
         val rep = s.latestReport
         return buildString {
-            appendLine("=== De-identified Experiment Context (No PHI) ===")
+            appendLine("=== Aggregate De-identified Experiment Metadata (No PHI, No Raw Rows, No Patient IDs) ===")
             appendLine("CV Folds: ${s.cvFolds} | Seed: ${s.seed} | Horizons (days): ${s.horizonDaysText}")
             appendLine("Selected models: ${s.selectedModels.joinToString(", ")}")
-            if (preview != null) {
+            if (valSum != null) {
                 appendLine(
-                    "Local CSV Preview: file=${preview.filename}, previewedRows=${preview.previewedRowCount}, " +
-                        "patientCol=${preview.patientIdCol}, splitCol=${preview.splitCol}, " +
-                        "ecgCols=${preview.ecgColumnsCount}, temporalFlags=${preview.temporalFlagCount}",
+                    "Backend Validation: valid=${valSum.valid}, rows=${valSum.rowCount}, " +
+                        "patients=${valSum.uniquePatients}, events=${valSum.progressionEvents}, " +
+                        "censored=${valSum.censoredRows}, ecgCols=${valSum.ecgFeaturesCount}, " +
+                        "split=${valSum.splitResolution}",
                 )
             }
             if (rep != null) {
                 appendLine(
-                    "Latest Report (${if (rep.isSyntheticPreview) "SYNTHETIC_DRY_RUN" else "BACKEND_RUN"}): " +
+                    "Trained Report (${rep.runId}, engine=${rep.engineVersion}): " +
                         "split=${rep.splitStrategy}, overlap=${rep.patientOverlapVerified}, " +
-                        "uniquePatients=${rep.uniquePatients}, rows=${rep.totalRows}, events=${rep.progressionEvents}, " +
+                        "patients=${rep.uniquePatients}, rows=${rep.totalRows}, events=${rep.progressionEvents}, " +
                         "censored=${rep.censoredRows}, phMethod=${rep.phMethod}, phStatus=${rep.phStatus}",
                 )
                 rep.modelMetrics.forEach { m ->
-                    appendLine("  - ${m.modelName}: C=${m.harrellC}, IPCW_C=${m.ipcwC}, tdAUC180=${m.tdAuc180}, Brier180=${m.ipcwBrier180}, IBS=${m.ibs}")
+                    appendLine(
+                        "  - ${m.modelName} [${m.backend}]: rowC=${m.harrellC}, patC=${m.patientLevelC}, " +
+                            "CI95=[${m.ci95Low},${m.ci95High}], ipcwC=${m.ipcwC}, tdAUC=${m.tdAuc}, " +
+                            "brier=${m.ipcwBrier}, IBS=${m.ibs}, kmIBS=${m.kmBaselineIbs}",
+                    )
                 }
             }
         }
     }
 
+    private fun mapBackendStatus(raw: String): RunPhase = when (raw.lowercase()) {
+        "queued" -> RunPhase.QUEUED
+        "running" -> RunPhase.RUNNING
+        "paused" -> RunPhase.PAUSED
+        "cancelling" -> RunPhase.CANCELLING
+        "completed" -> RunPhase.COMPLETED
+        "cancelled" -> RunPhase.CANCELLED
+        "interrupted" -> RunPhase.INTERRUPTED
+        "failed" -> RunPhase.FAILED
+        else -> RunPhase.IDLE
+    }
+
     private fun appendLog(msg: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         _uiState.update { state ->
-            state.copy(statusLog = (listOf("[$ts] $msg") + state.statusLog).take(30))
+            state.copy(statusLog = (listOf("[$ts] $msg") + state.statusLog).take(40))
         }
     }
 
@@ -656,61 +843,30 @@ class TrainingViewModel(app: Application) : AndroidViewModel(app) {
         resolveSafeNotebookFile(name)?.writeText(json, Charsets.UTF_8)
     }
 
-    private fun buildSyntheticReferenceReport(
-        seed: Int = 42,
-        horizons: List<Int> = listOf(90, 180, 365),
-        datasetName: String = "synthetic_pfs_landmark.csv",
-        selectedModels: Set<String> = setOf("CoxPH_Ridge", "XGBoost_Survival_Cox", "RandomSurvivalForest"),
-    ): ExperimentReport {
-        val rows = buildList {
-            if ("CoxPH_Ridge" in selectedModels) {
-                add(ModelMetricRow("CoxPH_Ridge", 0.728, 0.719, 0.746, 0.148, 0.139, "Well calibrated"))
-            }
-            if ("XGBoost_Survival_Cox" in selectedModels) {
-                add(ModelMetricRow("XGBoost_Survival_Cox", 0.764, 0.752, 0.788, 0.134, 0.126, "Slight over-risk Q3"))
-            }
-            if ("RandomSurvivalForest" in selectedModels) {
-                add(ModelMetricRow("RandomSurvivalForest", 0.751, 0.741, 0.774, 0.141, 0.131, "Well calibrated"))
-            }
-        }
-        return ExperimentReport(
-            runId = "syn-$seed",
-            datasetName = datasetName,
-            splitStrategy = "patient_grouped_holdout",
-            splitWarning = "Synthetic dry-run preview: connect a secured FastAPI backend to evaluate real cohorts.",
-            patientOverlapVerified = 0,
-            uniquePatients = 420,
-            totalRows = 1260,
-            landmarkCount = 3,
-            progressionEvents = 318,
-            censoredRows = 942,
-            horizonsDays = horizons,
-            randomSeed = seed,
-            datasetSha256 = "e3b0c44298fc1c149afbf4c8996fb924",
-            phMethod = "lifelines_schoenfeld_rank",
-            phStatus = "ph_violated",
-            phViolations = listOf(
-                PhViolation("QTCF_delta_landmark", 0.0182),
-                PhViolation("ECG_distinct_days", 0.0417),
-            ),
-            temporalLeakageWarning = null,
-            preservedEcgCount = 14,
-            biomarkerNote = "Preserved PD_L1, PD_1, QTCF, ECG_records_by_landmark, ECG_first_day, ECG_last_day, ECG_distinct_days.",
-            modelMetrics = rows,
-            subgroupMetrics = listOf(
-                SubgroupMetricRow("ARM", "Treatment A", 630, 0.771),
-                SubgroupMetricRow("ARM", "Control B", 630, 0.753),
-                SubgroupMetricRow("AGE_GROUP", "<65", 710, 0.768),
-                SubgroupMetricRow("AGE_GROUP", ">=65", 550, 0.744),
-            ),
-            isSyntheticPreview = true,
-        )
-    }
-
     override fun onCleared() {
-        runJob?.cancel()
+        pollJob?.cancel()
         aiJob?.cancel()
         runBlocking { jupyterClient.disconnect() }
         super.onCleared()
+    }
+
+    companion object {
+        const val MAX_NOTEBOOK_BYTES = 10 * 1024 * 1024 // 10 MiB
+
+        internal fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int = MAX_NOTEBOOK_BYTES): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("Notebook file exceeds ${maxBytes / (1024 * 1024)} MiB safety limit.")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
     }
 }
