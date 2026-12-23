@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Novartis ML</string>
+    <string name="nav_train">Train</string>
+    <string name="nav_dataset">Dataset</string>
+    <string name="nav_results">Results</string>
+    <string name="nav_notebooks">Notebooks</string>
+    <string name="nav_backend">Backend</string>
+    <string name="ai_advisor_title">High-Thinking Audit</string>
+    <string name="ai_advisor_subtitle">Deep biostatistics &amp; leakage analysis powered by Carbon High Thinking</string>
+    <string name="phi_warning">Development notice: Never upload identifiable patient PHI to public quick tunnels or shared notebooks.</string>
+    <string name="colab_disclaimer">Remote Jupyter Server (HTTPS/WSS) is distinct from the Novartis FastAPI backend and the external Colab browser.</string>
+</resources>

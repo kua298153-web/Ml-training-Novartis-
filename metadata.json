@@ -1,0 +1,6 @@
+{
+  "name": "Novartis ML",
+  "description": "Clinical ML research, survival modeling, Jupyter notebooks, dataset validation, and high-thinking methodology auditing for breast-cancer progression/PFS prediction.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

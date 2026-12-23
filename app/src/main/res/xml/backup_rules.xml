@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="novartis_secure_creds.xml" />
+    <exclude domain="sharedpref" path="com.google.firebase.appcheck.debug.store" />
+    <exclude domain="file" path="research_notebooks" />
+</full-backup-content>
